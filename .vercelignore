@@ -1,0 +1,52 @@
+# Dependencies
+node_modules
+**/node_modules
+.pnpm-store
+
+# Local & Secrets
+.env
+.env.local
+.env.*.local
+.local
+scratch
+
+# Local build artifacts (Vercel builds directly from source)
+dist
+**/dist
+**/.tsbuildinfo
+
+# Large outputs, sample certs, archives
+output_certs
+exports
+_temp_sharp
+*.pdf
+*.zip
+*.jpg.orig
+
+# Root scratch images
+/*.png
+
+# Test and scratch asset folders
+artifacts/artifacts
+artifacts/final_verified_certs
+artifacts/scratch_ref_inspect
+artifacts/test_output_engine
+/attached_assets
+/assets
+!artifacts/api-server/assets/**
+!api/assets/**
+supabase
+
+# Debug and temporary files in api-server assets
+artifacts/api-server/assets/debug_*
+artifacts/api-server/assets/box_*
+artifacts/api-server/assets/scratch_*
+artifacts/api-server/assets/black-kiyrand-download.zip
+artifacts/api-server/assets/black-kiyrand-extracted
+artifacts/api-server/assets/certificate_template_test_inpaint.png
+artifacts/api-server/assets/new certificate_template_clean.png
+artifacts/api-server/assets/spsp_template_engine.py
+
+# System
+.DS_Store
+Thumbs.db

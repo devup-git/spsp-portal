@@ -1,0 +1,122 @@
+import { useEffect, useRef, lazy, Suspense } from "react";
+import { Switch, Route, useLocation, Router as WouterRouter } from "wouter";
+import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
+import { Toaster } from "@/components/ui/toaster";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
+
+const Home = lazy(() => import("@/pages/Home"));
+const Dashboard = lazy(() => import("@/pages/Dashboard"));
+const Certificates = lazy(() => import("@/pages/Certificates"));
+const NewCertificate = lazy(() => import("@/pages/NewCertificate"));
+const EditCertificate = lazy(() => import("@/pages/EditCertificate"));
+const BulkGenerate = lazy(() => import("@/pages/BulkGenerate"));
+const CertificateDetail = lazy(() => import("@/pages/CertificateDetail"));
+const VerifyCertificate = lazy(() => import("@/pages/VerifyCertificate"));
+const Inductees = lazy(() => import("@/pages/Inductees"));
+const InducteeRegister = lazy(() => import("@/pages/InducteeRegister"));
+const HardcopyOrders = lazy(() => import("@/pages/HardcopyOrders"));
+const SignInPage = lazy(() => import("@/pages/SignIn"));
+const ConferenceParticipants = lazy(() => import("@/pages/ConferenceParticipants"));
+const ConferenceNewCertificate = lazy(() => import("@/pages/ConferenceNewCertificate"));
+const ConferenceBulkRegister = lazy(() => import("@/pages/ConferenceBulkRegister"));
+const ConferenceCertDownload = lazy(() => import("@/pages/ConferenceCertDownload"));
+const ConferenceVerify = lazy(() => import("@/pages/ConferenceVerify"));
+const NotFound = lazy(() => import("@/pages/not-found"));
+
+import { SupabaseAuthProvider, useAuth } from "@/components/SupabaseAuthProvider";
+import { supabase } from "@/lib/supabaseClient";
+import { setAuthTokenGetter } from "@workspace/api-client-react";
+
+// Register Supabase Token Getter for Orval API client
+setAuthTokenGetter(async () => {
+  try {
+    const { data } = await supabase.auth.getSession();
+    return data?.session?.access_token ?? null;
+  } catch {
+    return null;
+  }
+});
+
+const basePath = import.meta.env.BASE_URL.replace(/\/$/, "");
+
+function HomeRedirect() {
+  return <Home />;
+}
+
+function SupabaseQueryClientCacheInvalidator() {
+  const { userId } = useAuth();
+  const queryClient = useQueryClient();
+  const prevUserIdRef = useRef<string | null | undefined>(undefined);
+
+  useEffect(() => {
+    if (
+      prevUserIdRef.current !== undefined &&
+      prevUserIdRef.current !== userId
+    ) {
+      queryClient.clear();
+    }
+    prevUserIdRef.current = userId;
+  }, [userId, queryClient]);
+
+  return null;
+}
+
+const queryClient = new QueryClient();
+
+function SupabaseProviderWithRoutes() {
+  return (
+    <SupabaseAuthProvider>
+      <QueryClientProvider client={queryClient}>
+        <SupabaseQueryClientCacheInvalidator />
+        <TooltipProvider>
+          <Suspense fallback={
+            <div className="min-h-[100dvh] flex items-center justify-center bg-slate-950 text-white">
+              <div className="animate-spin h-8 w-8 border-4 border-amber-400 border-t-transparent rounded-full" />
+            </div>
+          }>
+            <Switch>
+              <Route path="/" component={HomeRedirect} />
+              <Route path="/sign-in/*?" component={SignInPage} />
+              <Route path="/admin/dashboard" component={Dashboard} />
+              <Route path="/admin/certificates" component={Certificates} />
+              <Route path="/admin/certificates/new" component={NewCertificate} />
+              <Route path="/admin/certificates/bulk" component={BulkGenerate} />
+              <Route path="/admin/certificates/:id/edit" component={EditCertificate} />
+              <Route path="/admin/certificates/:id" component={CertificateDetail} />
+              <Route path="/admin/inductees" component={Inductees} />
+              <Route path="/admin/orders" component={HardcopyOrders} />
+              <Route path="/inductees/register" component={InducteeRegister} />
+              <Route path="/verify" component={VerifyCertificate} />
+              <Route path="/verify/*?" component={VerifyCertificate} />
+              <Route path="/verification/*?" component={VerifyCertificate} />
+              <Route path="/member" component={VerifyCertificate} />
+              <Route path="/member/*?" component={VerifyCertificate} />
+              <Route path="/admin/conference/participants" component={ConferenceParticipants} />
+              <Route path="/admin/conference/new" component={ConferenceNewCertificate} />
+              <Route path="/admin/conference/register" component={ConferenceNewCertificate} />
+              <Route path="/admin/conference/bulk" component={ConferenceBulkRegister} />
+              <Route path="/conference/download/:token" component={ConferenceCertDownload} />
+              <Route path="/conference/verify" component={ConferenceVerify} />
+              <Route path="/conference/verify/*?" component={ConferenceVerify} />
+              <Route component={NotFound} />
+            </Switch>
+          </Suspense>
+          <Toaster />
+        </TooltipProvider>
+      </QueryClientProvider>
+    </SupabaseAuthProvider>
+  );
+}
+
+function App() {
+  return (
+    <ErrorBoundary>
+      <WouterRouter base={basePath}>
+        <SupabaseProviderWithRoutes />
+      </WouterRouter>
+    </ErrorBoundary>
+  );
+}
+
+export default App;

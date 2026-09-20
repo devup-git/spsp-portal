@@ -1,0 +1,30 @@
+# ── Environment & Secrets ─────────────────────────────────────────────────────
+.env
+.env.local
+.env.*.local
+.vercel/
+
+# ── Dependencies ──────────────────────────────────────────────────────────────
+node_modules/
+
+# ── Build Output ──────────────────────────────────────────────────────────────
+dist/
+*.tsbuildinfo
+.tsbuildinfo
+
+# ── Generated Artifacts ───────────────────────────────────────────────────────
+output_certs/
+exports/
+_temp_sharp/
+
+# ── OS Files ──────────────────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+
+# ── Local Data & Scratch ──────────────────────────────────────────
+artifacts/api-server/data/
+.local/
+scratch/
+*.png
+*.pdf
+*.orig

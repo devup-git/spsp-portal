@@ -1,0 +1,404 @@
+Product Requirements Document (PRD)
+SPSP Certificate Generation & Verification System (Phase 1 MVP)
+Project Overview
+The Society for Peace Studies and Practice (SPSP) requires a standalone web-based Certificate Generation and Verification System that allows authorized administrators to generate professional membership certificates in PDF format and provide public certificate verification through unique URLs and QR codes.
+This MVP will serve as the foundation for the future SPSP Membership Management Platform.
+________________________________________
+1. Project Objectives
+The system shall:
+•	Generate professional SPSP membership certificates automatically.
+•	Assign unique verification codes to each certificate.
+•	Generate QR codes linked to verification pages.
+•	Produce downloadable PDF certificates.
+•	Store certificate records in a database.
+•	Allow public verification of certificates.
+•	Support future integration with the SPSP membership portal.
+________________________________________
+2. Technology Stack
+Frontend
+•	Next.js 15 (App Router)
+•	TypeScript
+•	Tailwind CSS
+•	ShadCN UI
+Backend
+•	Next.js Server Actions / API Routes
+•	TypeScript
+Database
+•	Supabase PostgreSQL
+PDF Generation
+•	pdf-lib
+QR Code Generation
+•	qrcode npm package
+Storage
+•	Supabase Storage
+Authentication
+•	NextAuth.js
+•	Email/Password Login
+•	Admin Role Only
+________________________________________
+3. User Roles
+Administrator
+Can:
+•	Login
+•	Generate certificates
+•	View certificate records
+•	Search certificates
+•	Re-download certificates
+•	Revoke certificates
+•	Edit certificate records
+________________________________________
+Public User
+Can:
+•	Verify certificate validity
+•	View certificate details
+Cannot:
+•	Modify records
+•	Download administrative data
+________________________________________
+4. Core Features
+________________________________________
+Feature 1: Admin Authentication
+Login Page
+Route:
+/admin/login
+Fields:
+•	Email
+•	Password
+Validation:
+•	Secure authentication
+•	Session management
+________________________________________
+Feature 2: Certificate Dashboard
+Route:
+/admin/dashboard
+Display:
+•	Total Certificates
+•	Active Certificates
+•	Revoked Certificates
+•	Recent Certificates
+Actions:
+•	Generate New Certificate
+•	View Certificates
+________________________________________
+Feature 3: Generate Certificate
+Route:
+/admin/certificates/new
+Form Fields:
+Personal Information
+•	Full Name *
+•	Membership Number *
+•	Membership Category *
+Options:
+Student Member
+Associate Member
+Full Member
+Fellow
+Honorary Fellow
+Institutional Member
+________________________________________
+Generate Button
+Generate Certificate
+________________________________________
+5. Certificate Generation Logic
+Upon clicking Generate:
+The system shall:
+Step 1
+Generate unique verification code.
+Example:
+SPSP-FM-2026-0001
+________________________________________
+Step 2
+Generate verification URL.
+Example:
+https://spsp.org.ng/verify/SPSP-FM-2026-0001
+________________________________________
+Step 3
+Generate QR code.
+QR should point to:
+https://spsp.org.ng/verify/SPSP-FM-2026-0001
+________________________________________
+Step 4
+Load certificate template.
+Template contains:
+•	SPSP Logo
+•	Certificate Design
+•	President Signature
+•	Secretary General Signature
+________________________________________
+Step 5
+Insert dynamic values:
+Full Name
+Membership Number
+Category
+Issue Date
+Verification Code
+________________________________________
+Step 6
+Insert generated QR code.
+________________________________________
+Step 7
+Create PDF.
+________________________________________
+Step 8
+Save PDF to Supabase Storage.
+________________________________________
+Step 9
+Create database record.
+________________________________________
+Step 10
+Provide download link.
+________________________________________
+6. Certificate Database
+Table:
+CREATE TABLE certificates (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+
+  full_name TEXT NOT NULL,
+
+  membership_number TEXT UNIQUE NOT NULL,
+
+  membership_category TEXT NOT NULL,
+
+  admission_date DATE,
+
+  issue_date DATE,
+
+  expiry_date DATE,
+
+  verification_code TEXT UNIQUE NOT NULL,
+
+  verification_url TEXT NOT NULL,
+
+  pdf_url TEXT,
+
+  status TEXT DEFAULT 'active',
+
+  created_at TIMESTAMP DEFAULT NOW(),
+
+  updated_at TIMESTAMP DEFAULT NOW()
+);
+________________________________________
+7. Certificate Verification
+Public Route
+/verify/[verificationCode]
+Example:
+/verify/SPSP-FM-2026-0001
+________________________________________
+Verification Page
+If Valid:
+VERIFIED CERTIFICATE
+Display:
+Certificate Status: Active
+
+Name:
+Dr. John Tor Tsuwa
+
+Membership Number:
+SPSP/FM/2026/0001
+
+Category:
+Full Member
+
+Date Issued:
+13 March 2026
+
+Valid Until:
+13 March 2027
+Show green badge:
+VERIFIED ✓
+________________________________________
+If Revoked:
+Show:
+CERTIFICATE REVOKED
+Red badge.
+________________________________________
+If Not Found:
+Show:
+Certificate Not Found
+________________________________________
+8. Certificate Listing
+Route:
+/admin/certificates
+Features:
+Search
+By:
+•	Name
+•	Membership Number
+•	Verification Code
+________________________________________
+Filters
+•	Active
+•	Revoked
+•	Expired
+________________________________________
+Actions
+•	View
+•	Download PDF
+•	Revoke
+•	Edit
+________________________________________
+9. Certificate Numbering System
+Format:
+SPSP/{CATEGORY}/{YEAR}/{SERIAL}
+Examples:
+SPSP/FM/2026/0001
+
+SPSP/FM/2026/0002
+
+SPSP/F/2026/0001
+
+SPSP/SM/2026/0001
+Category Codes:
+SM = Student Member
+AM = Associate Member
+FM = Full Member
+F = Fellow
+HF = Honorary Fellow
+IM = Institutional Member
+The system should automatically increment serial numbers.
+________________________________________
+10. Bulk Generation
+Administrator can upload:
+CSV
+Excel (.xlsx)
+Columns:
+Name
+Membership Number
+Category
+Issue Date
+Expiry Date
+System generates certificates in bulk.
+________________________________________
+11. Security Requirements
+•	HTTPS only
+•	Protected admin routes
+•	Input validation
+•	CSRF protection
+•	Role-based access
+•	Audit logs
+________________________________________
+12. UI Requirements
+Primary Brand Colors
+SPSP Royal Blue
+#0B2E78
+Use for:
+•	Header
+•	Sidebar
+•	Primary buttons
+•	Navigation
+•	Titles
+SPSP Deep Navy
+#0A1F52
+Use for:
+•	Headings
+•	Footer
+•	Dark text accents
+SPSP Gold
+#B8860B
+Use for:
+•	Highlights
+•	Badges
+•	Certificate status indicators
+•	Dividers
+•	Premium elements
+Light Gold
+#D4AF37
+Use for:
+•	Hover states
+•	Icons
+•	Decorative accents
+Neutral Colors
+White
+#FFFFFF
+Soft Background
+#F8F9FB
+Border Gray
+#E5E7EB
+Text Gray
+#4B5563
+________________________________________
+Suggested UI Theme
+Dashboard
+Sidebar
+Background: #0B2E78
+Text: #FFFFFF
+Active Item: #D4AF37
+Primary Button
+Background: #0B2E78
+Text: White
+Hover: #0A1F52
+Example:
+Generate Certificate
+________________________________________
+Secondary Button
+Background: White
+Border: #0B2E78
+Text: #0B2E78
+Example:
+Download PDF
+________________________________________
+Success Badge
+Background: #ECFDF3
+Text: #027A48
+Display:
+✅ VERIFIED
+________________________________________
+Verification Page
+When certificate is valid:
+Verification Header:
+Background: #0B2E78
+
+Verified Badge:
+Background: #D4AF37
+Text: White
+________________________________________
+Certificate Record Cards
+Use:
+Card Background: White
+Border Left: #D4AF37
+Example:
+Certificate No:
+SPSP/2026/FM/000123
+
+Name:
+Dr. John Tor Tsuwa
+
+Status:
+Verified
+________________________________________
+Tailwind Color Tokens
+colors: {
+  primary: "#0B2E78",
+  primaryDark: "#0A1F52",
+  gold: "#B8860B",
+  goldLight: "#D4AF37",
+  background: "#F8F9FB",
+  white: "#FFFFFF",
+  border: "#E5E7EB",
+  text: "#4B5563"
+}
+Design Direction
+The UI should feel like:
+•	Professional association portal
+•	Academic institution
+•	Certification authority
+•	Government-grade verification system
+Avoid:
+•	Bright gradients
+•	Neon colors
+•	Excessive animations
+•	Startup-style flashy interfaces
+Aim for:
+•	Clean white space
+•	Royal blue dominance
+•	Gold accents
+•	Strong typography
+•	Trust and credibility
+A good ratio would be 70% white, 25% SPSP blue, and 5% gold accents, mirroring the certificate itself.
+Style:
+•	Modern
+•	Professional
+•	Academic
+•	Government-grade credibility
+________________________________________
+

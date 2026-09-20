@@ -1,0 +1,13 @@
+{
+  "name": "spsp-cert",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "pnpm --filter @workspace/spsp-portal dev",
+    "dev:portal": "pnpm --filter @workspace/spsp-portal dev",
+    "dev:api": "pnpm --filter @workspace/api-server dev",
+    "build": "pnpm --filter @workspace/spsp-portal build && pnpm --filter @workspace/api-server build",
+    "start": "pnpm --filter @workspace/api-server start",
+    "deploy": "node scripts/deploy.cjs"
+  }
+}

@@ -1,0 +1,31 @@
+kind = "web"
+previewPath = "/"
+title = "SPSP Certificate Portal"
+version = "1.0.0"
+id = "artifacts/spsp-portal"
+router = "path"
+
+[[integratedSkills]]
+name = "react-vite"
+version = "1.0.0"
+
+[[services]]
+name = "web"
+paths = [ "/" ]
+localPort = 19258
+
+[services.development]
+run = "pnpm --filter @workspace/spsp-portal run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/spsp-portal", "run", "build" ]
+publicDir = "artifacts/spsp-portal/dist/public"
+serve = "static"
+
+[[services.production.rewrites]]
+from = "/*"
+to = "/index.html"
+
+[services.env]
+PORT = "19258"
+BASE_PATH = "/"

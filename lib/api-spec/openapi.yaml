@@ -1,0 +1,636 @@
+openapi: 3.1.0
+info:
+  # Do not change the title, if the title changes, the import paths will be broken
+  title: Api
+  version: 0.1.0
+  description: SPSP Certificate Generation & Verification API
+servers:
+  - url: /api
+    description: Base API path
+tags:
+  - name: health
+    description: Health operations
+  - name: certificates
+    description: Certificate management
+  - name: verification
+    description: Public certificate verification
+paths:
+  /healthz:
+    get:
+      operationId: healthCheck
+      tags: [health]
+      summary: Health check
+      description: Returns server health status
+      responses:
+        "200":
+          description: Healthy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthStatus"
+
+  /certificates:
+    get:
+      operationId: listCertificates
+      tags: [certificates]
+      summary: List certificates
+      description: List all certificates with optional search and filter
+      parameters:
+        - name: search
+          in: query
+          schema:
+            type: string
+          description: Search by name, membership number, or verification code
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [active, revoked, expired]
+          description: Filter by status
+        - name: page
+          in: query
+          schema:
+            type: integer
+            default: 1
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 20
+      responses:
+        "200":
+          description: List of certificates
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CertificateList"
+    post:
+      operationId: createCertificate
+      tags: [certificates]
+      summary: Generate a new certificate
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CertificateInput"
+      responses:
+        "201":
+          description: Certificate created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Certificate"
+        "400":
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "409":
+          description: Membership number already exists
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+
+  /certificates/stats:
+    get:
+      operationId: getCertificateStats
+      tags: [certificates]
+      summary: Get certificate statistics for dashboard
+      responses:
+        "200":
+          description: Certificate statistics
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CertificateStats"
+
+  /certificates/bulk:
+    post:
+      operationId: bulkCreateCertificates
+      tags: [certificates]
+      summary: Bulk generate certificates from CSV/Excel data
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BulkCertificateInput"
+      responses:
+        "201":
+          description: Bulk generation results
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BulkCertificateResult"
+        "400":
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+
+  /certificates/bulk-revoke:
+    post:
+      operationId: bulkRevokeCertificates
+      tags: [certificates]
+      summary: Bulk revoke certificates
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BulkActionInput"
+      responses:
+        "200":
+          description: Bulk revocation results
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BulkActionResponse"
+        "400":
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+
+  /certificates/bulk-delete:
+    post:
+      operationId: bulkDeleteCertificates
+      tags: [certificates]
+      summary: Bulk delete certificates
+      description: Bulk delete certificates from database and storage. Only applicable if status is revoked. Active certificates will be skipped.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BulkActionInput"
+      responses:
+        "200":
+          description: Bulk deletion results
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BulkActionResponse"
+        "400":
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+
+  /certificates/{id}:
+    get:
+      operationId: getCertificate
+      tags: [certificates]
+      summary: Get a certificate by ID
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Certificate details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Certificate"
+        "404":
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+    patch:
+      operationId: updateCertificate
+      tags: [certificates]
+      summary: Update a certificate record
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CertificateUpdate"
+      responses:
+        "200":
+          description: Updated certificate
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Certificate"
+        "404":
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+    delete:
+      operationId: deleteCertificate
+      tags: [certificates]
+      summary: Delete a revoked certificate
+      description: Delete a certificate from database and storage. Only applicable if status is revoked.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Certificate deleted successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+        "400":
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "404":
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+
+  /certificates/{id}/revoke:
+    post:
+      operationId: revokeCertificate
+      tags: [certificates]
+      summary: Revoke a certificate
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Certificate revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Certificate"
+        "404":
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+
+  /certificates/{id}/send-email:
+    post:
+      operationId: sendCertificateEmailTrigger
+      tags: [certificates]
+      summary: Resend certificate email to member
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Email sent successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  message:
+                    type: string
+        "404":
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "400":
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+
+  /certificates/{id}/download:
+    get:
+      operationId: downloadCertificate
+      tags: [certificates]
+      summary: Get the PDF download URL for a certificate
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Download URL
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DownloadUrl"
+        "404":
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+
+  /verify/{verificationCode}:
+    get:
+      operationId: verifyCertificate
+      tags: [verification]
+      summary: Public certificate verification
+      parameters:
+        - name: verificationCode
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Certificate verification result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VerificationResult"
+        "404":
+          description: Certificate not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+
+components:
+  schemas:
+    HealthStatus:
+      type: object
+      properties:
+        status:
+          type: string
+      required:
+        - status
+
+    ApiError:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+
+    Certificate:
+      type: object
+      required:
+        - id
+        - fullName
+        - membershipNumber
+        - membershipCategory
+        - verificationCode
+        - verificationUrl
+        - status
+        - issueDate
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+        fullName:
+          type: string
+        membershipNumber:
+          type: string
+        membershipCategory:
+          type: string
+        admissionDate:
+          type: ["string", "null"]
+        issueDate:
+          type: string
+        expiryDate:
+          type: ["string", "null"]
+        verificationCode:
+          type: string
+        verificationUrl:
+          type: string
+        pdfUrl:
+          type: ["string", "null"]
+        email:
+          type: ["string", "null"]
+        status:
+          type: string
+          enum: [active, revoked, expired]
+        createdAt:
+          type: string
+        updatedAt:
+          type: string
+
+    CertificateList:
+      type: object
+      required: [certificates, total, page, limit]
+      properties:
+        certificates:
+          type: array
+          items:
+            $ref: "#/components/schemas/Certificate"
+        total:
+          type: integer
+        page:
+          type: integer
+        limit:
+          type: integer
+
+    CertificateInput:
+      type: object
+      required:
+        - fullName
+        - membershipCategory
+      properties:
+        fullName:
+          type: string
+          minLength: 1
+        membershipNumber:
+          type: string
+          minLength: 1
+        membershipCategory:
+          type: string
+          enum:
+            - Student Member
+            - Associate Member
+            - Full Member
+            - Fellow
+            - Honorary Fellow
+            - Institutional Member
+        admissionDate:
+          type: string
+          description: YYYY-MM-DD
+        issueDate:
+          type: string
+          description: YYYY-MM-DD
+        expiryDate:
+          type: string
+          description: YYYY-MM-DD
+        email:
+          type: ["string", "null"]
+
+    CertificateUpdate:
+      type: object
+      properties:
+        fullName:
+          type: string
+          minLength: 1
+        membershipCategory:
+          type: string
+          enum:
+            - Student Member
+            - Associate Member
+            - Full Member
+            - Fellow
+            - Honorary Fellow
+            - Institutional Member
+        admissionDate:
+          type: string
+        issueDate:
+          type: string
+        expiryDate:
+          type: string
+        email:
+          type: ["string", "null"]
+
+    CertificateStats:
+      type: object
+      required:
+        - total
+        - active
+        - revoked
+        - expired
+        - recentCertificates
+        - byCategory
+      properties:
+        total:
+          type: integer
+        active:
+          type: integer
+        revoked:
+          type: integer
+        expired:
+          type: integer
+        recentCertificates:
+          type: array
+          items:
+            $ref: "#/components/schemas/Certificate"
+        byCategory:
+          type: array
+          items:
+            $ref: "#/components/schemas/CategoryCount"
+
+    CategoryCount:
+      type: object
+      required: [category, count]
+      properties:
+        category:
+          type: string
+        count:
+          type: integer
+
+    BulkCertificateInput:
+      type: object
+      required: [records]
+      properties:
+        records:
+          type: array
+          items:
+            $ref: "#/components/schemas/CertificateInput"
+
+    BulkCertificateResult:
+      type: object
+      required: [succeeded, failed, total]
+      properties:
+        succeeded:
+          type: integer
+        failed:
+          type: integer
+        total:
+          type: integer
+        certificates:
+          type: array
+          items:
+            $ref: "#/components/schemas/Certificate"
+        errors:
+          type: array
+          items:
+            $ref: "#/components/schemas/BulkError"
+
+    BulkError:
+      type: object
+      required: [index, error]
+      properties:
+        index:
+          type: integer
+        error:
+          type: string
+        record:
+          type: object
+
+    DownloadUrl:
+      type: object
+      required: [url]
+      properties:
+        url:
+          type: string
+
+    VerificationResult:
+      type: object
+      required: [found, certificate]
+      properties:
+        found:
+          type: boolean
+        certificate:
+          $ref: "#/components/schemas/Certificate"
+
+    BulkActionInput:
+      type: object
+      required: [ids]
+      properties:
+        ids:
+          type: array
+          items:
+            type: string
+
+    BulkActionResponse:
+      type: object
+      required: [success, succeededCount, failedCount, failures]
+      properties:
+        success:
+          type: boolean
+        succeededCount:
+          type: integer
+        failedCount:
+          type: integer
+        failures:
+          type: array
+          items:
+            type: object
+            required: [id, error]
+            properties:
+              id:
+                type: string
+              error:
+                type: string
