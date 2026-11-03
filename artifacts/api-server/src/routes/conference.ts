@@ -404,7 +404,7 @@ router.delete("/conference/participants/:id", requireAuth, async (req, res): Pro
 });
 
 // ── POST /conference/participants/:id/regenerate — Regenerate single conference certificate PDF ─
-router.post("/conference/participants/:id/regenerate", requireAuth, async (req, res): Promise<void> => {
+router.post(["/conference/participants/:id/regenerate", "/conference/participants/:id/regenerate-pdf"], requireAuth, async (req, res): Promise<void> => {
   try {
     const { data: rows, error } = await supabase
       .from("conference_participants")
@@ -705,7 +705,7 @@ router.get("/conference/download-info/:token", async (req, res): Promise<void> =
 });
 
 // ── GET /conference/verify/*code — Public verification ───────────────────────
-router.get(["/conference/verify/*code", "/conference/verify/:code?", "/conference/verify"], async (req, res): Promise<void> => {
+router.get(["/conference/verify/*code", "/conference/verify"], async (req, res): Promise<void> => {
   try {
     const rawParam = (req.params as any).code || (req.params as any)["0"] || req.query.code || req.query.q || "";
     const joined = Array.isArray(rawParam) ? rawParam.join("/") : String(rawParam);
