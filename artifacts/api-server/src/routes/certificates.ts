@@ -237,7 +237,12 @@ router.post("/certificates/bulk", requireAuth, bulkCertificateRateLimiter, async
 
       const verificationCode = generateVerificationCode(record.membershipCategory, year, serial);
       const verificationUrl = generateVerificationUrl(verificationCode);
-      const issueDate = record.issueDate ?? new Date().toISOString().split("T")[0];
+      const issueDate = (record.issueDate && record.issueDate.trim()) 
+        || (record.admissionDate && record.admissionDate.trim()) 
+        || new Date().toISOString().split("T")[0];
+      const admissionDate = (record.admissionDate && record.admissionDate.trim()) 
+        || (record.issueDate && record.issueDate.trim()) 
+        || issueDate;
       const expiryDate = record.expiryDate ?? null;
       const cohort = computeCohort(issueDate);
 
@@ -256,18 +261,6 @@ router.post("/certificates/bulk", requireAuth, bulkCertificateRateLimiter, async
       });
 
       const pdfFilename = `${verificationCode}.pdf`;
-
-      const { error: uploadError } = await supabase.storage
-        .from("certificates")
-        .upload(pdfFilename, pdfBytes, {
-          contentType: "application/pdf",
-          upsert: true,
-        });
-
-      if (uploadError) {
-        throw new Error(`Storage upload failed: ${uploadError.message}`);
-      }
-
       const pdfUrl = `/api/certificates/pdf/${pdfFilename}`;
 
       let returnedRow: any = null;
@@ -279,7 +272,7 @@ router.post("/certificates/bulk", requireAuth, bulkCertificateRateLimiter, async
             fullName: record.fullName,
             membershipNumber,
             membershipCategory: record.membershipCategory,
-            admissionDate: record.admissionDate ?? null,
+            admissionDate,
             issueDate,
             expiryDate: expiryDate ?? null,
             verificationCode,
@@ -304,7 +297,7 @@ router.post("/certificates/bulk", requireAuth, bulkCertificateRateLimiter, async
             fullName: record.fullName,
             membershipNumber,
             membershipCategory: record.membershipCategory,
-            admissionDate: record.admissionDate ?? null,
+            admissionDate,
             issueDate,
             expiryDate: expiryDate ?? null,
             verificationCode,
@@ -510,19 +503,9 @@ router.post("/certificates", requireAuth, writeRateLimiter, async (req, res): Pr
         photoUrl,
       });
       const pdfFilename = `${verificationCode}.pdf`;
-
-      const { error: uploadError } = await supabase.storage
-        .from("certificates")
-        .upload(pdfFilename, pdfBytes, {
-          contentType: "application/pdf",
-          upsert: true,
-        });
-
-      if (uploadError) throw uploadError;
-
       pdfUrl = `/api/certificates/pdf/${pdfFilename}`;
     } catch (err) {
-      logger.error({ err }, "Failed to generate or upload PDF");
+      logger.error({ err }, "Failed to generate PDF in memory");
     }
 
     const nowIso = new Date().toISOString();
@@ -1329,16 +1312,7 @@ router.patch("/certificates/:id", requireAuth, async (req, res): Promise<void> =
       });
 
       const pdfFilename = `${verificationCode}.pdf`;
-      const { error: uploadError } = await supabase.storage
-        .from("certificates")
-        .upload(pdfFilename, pdfBytes, {
-          contentType: "application/pdf",
-          upsert: true,
-        });
-
-      if (!uploadError) {
-        pdfUrl = `/api/certificates/pdf/${pdfFilename}`;
-      }
+      pdfUrl = `/api/certificates/pdf/${pdfFilename}`;
     } catch (pdfErr) {
       logger.error({ pdfErr }, "Failed to regenerate PDF on certificate update");
     }
@@ -1409,15 +1383,6 @@ router.post("/certificates/:id/regenerate", requireAuth, async (req, res): Promi
     });
 
     const pdfFilename = `${cert.verification_code}.pdf`;
-    const { error: uploadError } = await supabase.storage
-      .from("certificates")
-      .upload(pdfFilename, pdfBytes, {
-        contentType: "application/pdf",
-        upsert: true,
-      });
-
-    if (uploadError) throw uploadError;
-
     const pdfUrl = `/api/certificates/pdf/${pdfFilename}`;
     await supabase.from("certificates").update({ pdf_url: pdfUrl, updated_at: new Date().toISOString() }).eq("id", cert.id);
 
@@ -1462,31 +1427,7 @@ router.post("/certificates/bulk-regenerate", requireAuth, bulkCertificateRateLim
 
     for (const cert of rows) {
       try {
-        const rawPhoto = cachedPhotoStore[cert.verification_code] || cachedPhotoStore[cert.id] || cert.photo_url;
-        const photoUrl = rawPhoto ? transformGoogleDriveUrl(rawPhoto) : null;
-        const targetVerificationUrl = cert.verification_url || generateVerificationUrl(cert.verification_code);
-
-        const pdfBytes = await generateCertificatePdf({
-          fullName: cert.full_name,
-          membershipNumber: cert.membership_number,
-          membershipCategory: cert.membership_category,
-          issueDate: cert.issue_date,
-          expiryDate: cert.expiry_date ?? null,
-          verificationCode: cert.verification_code,
-          verificationUrl: targetVerificationUrl,
-          photoUrl,
-        });
-
         const pdfFilename = `${cert.verification_code}.pdf`;
-        const { error: uploadError } = await supabase.storage
-          .from("certificates")
-          .upload(pdfFilename, pdfBytes, {
-            contentType: "application/pdf",
-            upsert: true,
-          });
-
-        if (uploadError) throw uploadError;
-
         const pdfUrl = `/api/certificates/pdf/${pdfFilename}`;
         await supabase.from("certificates").update({ pdf_url: pdfUrl, updated_at: new Date().toISOString() }).eq("id", cert.id);
 
@@ -1696,11 +1637,10 @@ router.get("/certificates/pdf/:filename", pdfDownloadRateLimiter, async (req, re
       photoUrl,
     });
 
-    await supabase.storage.from("certificates").upload(filename, pdfBytes, { contentType: "application/pdf", upsert: true });
-
     res.setHeader("Content-Type", "application/pdf");
     res.setHeader("Content-Disposition", `inline; filename="SPSP_Certificate_${cert.membershipNumber.replace(/\//g, "_")}.pdf"`);
     res.setHeader("Content-Length", pdfBytes.length);
+    res.setHeader("Cache-Control", "public, max-age=86400");
     res.send(Buffer.from(pdfBytes));
   } catch (err: any) {
     logger.error({ err, filename }, "Error serving certificate PDF");

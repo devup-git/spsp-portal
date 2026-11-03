@@ -61,6 +61,7 @@ import {
 import { Progress } from "@/components/ui/progress";
 import { Label } from "@/components/ui/label";
 import { Checkbox } from "@/components/ui/checkbox";
+import { TablePagination } from "@/components/TablePagination";
 import * as XLSX from "xlsx";
 
 function getInitialCertificateParams() {
@@ -118,6 +119,24 @@ export default function Certificates() {
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
+  // Save scroll position
+  useEffect(() => {
+    let scrollTimer: any;
+    const onScroll = () => {
+      clearTimeout(scrollTimer);
+      scrollTimer = setTimeout(() => {
+        try {
+          sessionStorage.setItem("spsp_certificates_scrollY", String(window.scrollY || 0));
+        } catch {}
+      }, 150);
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      clearTimeout(scrollTimer);
+    };
+  }, []);
+
   // Cohort list for filter dropdown
   const [cohorts, setCohorts] = useState<Array<{ name: string; total: number; active: number }>>([]);
   useEffect(() => {
@@ -173,6 +192,23 @@ export default function Certificates() {
     limit: 25,
     ...(cohort !== "all" ? { cohort } : {}),
   } as any);
+
+  // Auto-restore scroll position after data renders
+  useEffect(() => {
+    if (data?.certificates && !isLoading) {
+      setTimeout(() => {
+        try {
+          const savedY = sessionStorage.getItem("spsp_certificates_scrollY");
+          if (savedY) {
+            const y = parseFloat(savedY);
+            if (!isNaN(y) && y > 0) {
+              window.scrollTo({ top: y, behavior: "instant" });
+            }
+          }
+        } catch {}
+      }, 70);
+    }
+  }, [data?.certificates, isLoading]);
 
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -861,9 +897,9 @@ export default function Certificates() {
           </div>
         )}
 
-        {/* Certificates Table */}
+        {/* Certificates Table (Dual View: Desktop Table + Mobile Cards) */}
         <div className="bg-white rounded-xl shadow-sm border border-border overflow-hidden">
-          <div className="overflow-x-auto">
+          <div className="hidden md:block overflow-x-auto">
             <Table>
               <TableHeader>
                 <TableRow className="bg-slate-50/70 hover:bg-slate-50/70">
@@ -1054,31 +1090,208 @@ export default function Certificates() {
             </Table>
           </div>
 
+          {/* Mobile Card View (Visible only on mobile screens < 768px) */}
+          <div className="md:hidden divide-y divide-slate-100">
+            {isLoading ? (
+              Array.from({ length: 3 }).map((_, i) => (
+                <div key={i} className="p-4 space-y-3 bg-white">
+                  <div className="flex items-center gap-3">
+                    <Skeleton className="h-10 w-10 rounded-full" />
+                    <div className="space-y-1.5 flex-1">
+                      <Skeleton className="h-4 w-32" />
+                      <Skeleton className="h-3 w-24" />
+                    </div>
+                  </div>
+                  <Skeleton className="h-8 w-full rounded" />
+                </div>
+              ))
+            ) : data?.certificates?.length === 0 ? (
+              <div className="p-8 text-center text-muted-foreground text-sm">
+                No certificates found matching your criteria.
+              </div>
+            ) : (
+              data?.certificates?.map((cert) => {
+                const isSelected = selectedIds.has(cert.id);
+                const norm = cert.fullName ? cert.fullName.trim().toLowerCase().replace(/\s+/g, " ") : "";
+                const dupCount = duplicateNameMap.get(norm) || 0;
+
+                return (
+                  <div
+                    key={cert.id}
+                    className={`p-4 space-y-3.5 transition-colors ${isSelected ? "bg-amber-50/60" : "bg-white"}`}
+                  >
+                    {/* Header Row: Checkbox, Photo, Name, and Status */}
+                    <div className="flex items-start justify-between gap-2.5">
+                      <div className="flex items-start gap-3 min-w-0">
+                        <div className="pt-1">
+                          <Checkbox
+                            checked={isSelected}
+                            onCheckedChange={() => toggleSelect(cert.id)}
+                            aria-label={`Select ${cert.fullName}`}
+                          />
+                        </div>
+                        <PassportPhoto
+                          src={(cert as any).photoUrl}
+                          alt={cert.fullName}
+                          className="h-10 w-10 rounded-full object-cover border border-slate-300 shadow-sm shrink-0 mt-0.5"
+                          fallbackInitials={cert.fullName.charAt(0)}
+                        />
+                        <div className="min-w-0">
+                          <Link
+                            href={`/admin/certificates/${cert.id}`}
+                            className="font-bold text-slate-900 text-sm hover:underline hover:text-primary block truncate"
+                          >
+                            {cert.fullName}
+                          </Link>
+                          <div className="font-mono text-xs font-semibold text-red-600 mt-0.5">
+                            {cert.membershipNumber}
+                          </div>
+                        </div>
+                      </div>
+
+                      <Badge
+                        variant={cert.status === "active" ? "default" : cert.status === "revoked" ? "destructive" : "secondary"}
+                        className={`text-[10px] shrink-0 font-semibold px-2 py-0.5 ${
+                          cert.status === "active" ? "bg-emerald-100 text-emerald-800 hover:bg-emerald-100 border border-emerald-200" : ""
+                        }`}
+                      >
+                        {cert.status.toUpperCase()}
+                      </Badge>
+                    </div>
+
+                    {/* Metadata Badges & Info */}
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-600">
+                      <Badge variant="outline" className="text-[11px] font-medium bg-slate-50">
+                        {cert.membershipCategory}
+                      </Badge>
+                      {cert.issueDate && (
+                        <span className="text-slate-500 text-[11px]">
+                          Issued: {format(new Date(cert.issueDate), "MMM d, yyyy")}
+                        </span>
+                      )}
+                      {(cert as any).cohort && (
+                        <Badge variant="outline" className="text-[10px] text-amber-800 bg-amber-50/70 border-amber-200 truncate max-w-[200px]">
+                          {(cert as any).cohort}
+                        </Badge>
+                      )}
+                      {dupCount > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => setIsDuplicateModalOpen(true)}
+                          className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-900 bg-amber-100 border border-amber-300 rounded px-1.5 py-0.5"
+                        >
+                          <AlertTriangle className="h-3 w-3 text-amber-600 shrink-0" />
+                          <span>Duplicate ({dupCount})</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Email / Delivery Status */}
+                    {cert.email ? (
+                      <div className="text-xs text-muted-foreground flex items-center justify-between gap-2 pt-1 border-t border-slate-100">
+                        <span className="truncate max-w-[190px]">{cert.email}</span>
+                        {(cert as any).emailSent ? (
+                          <span className="inline-flex items-center gap-1 text-[10px] text-emerald-700 font-medium bg-emerald-50 border border-emerald-200 rounded px-1.5 py-0.5 shrink-0">
+                            <CheckCircle2 className="h-2.5 w-2.5 text-emerald-600" /> Dispatched
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-[10px] text-slate-500 font-normal bg-slate-50 border border-slate-200 rounded px-1.5 py-0.5 shrink-0">
+                            <Mail className="h-2.5 w-2.5 text-slate-400" /> Pending
+                          </span>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="text-[11px] text-slate-400 italic pt-1 border-t border-slate-100">
+                        No email registered
+                      </div>
+                    )}
+
+                    {/* Touch Actions Bar */}
+                    <div className="flex items-center justify-between gap-1.5 pt-2 border-t border-slate-100">
+                      <div className="flex items-center gap-1">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="h-8 px-2.5 text-xs text-primary border-primary/20 hover:bg-primary/5"
+                          onClick={() => handleDownload(cert)}
+                        >
+                          <Download className="h-3.5 w-3.5 mr-1" />
+                          PDF
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="h-8 px-2 text-xs text-blue-600 hover:bg-blue-50"
+                          onClick={() => handleSendEmailSingle(cert)}
+                          title="Send Email"
+                        >
+                          <Send className="h-3.5 w-3.5 mr-1" />
+                          Email
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="h-8 px-2 text-xs text-emerald-600 hover:bg-emerald-50"
+                          onClick={() => handleSendWhatsAppSingle(cert)}
+                          title="WhatsApp"
+                        >
+                          <MessageCircle className="h-3.5 w-3.5 mr-1" />
+                          Chat
+                        </Button>
+                      </div>
+
+                      <div className="flex items-center gap-1">
+                        <Button variant="ghost" size="icon" className="h-8 w-8 text-slate-600" asChild title="Edit certificate">
+                          <Link href={`/admin/certificates/${cert.id}/edit`}>
+                            <Edit className="h-3.5 w-3.5" />
+                          </Link>
+                        </Button>
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
+                            <Button variant="ghost" size="icon" className="h-8 w-8">
+                              <MoreHorizontal className="h-4 w-4" />
+                            </Button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="end">
+                            <DropdownMenuItem asChild>
+                              <Link href={`/admin/certificates/${cert.id}`}>
+                                <Eye className="mr-2 h-4 w-4" />
+                                View Details
+                              </Link>
+                            </DropdownMenuItem>
+                            <DropdownMenuItem onClick={() => handleRegenerateSingle(cert)}>
+                              <RefreshCw className="mr-2 h-4 w-4" />
+                              Regenerate PDF
+                            </DropdownMenuItem>
+                            <DropdownMenuSeparator />
+                            {cert.status === "active" && (
+                              <DropdownMenuItem onClick={() => handleRevokeSingle(cert)} className="text-amber-700">
+                                <ShieldAlert className="mr-2 h-4 w-4" />
+                                Revoke Certificate
+                              </DropdownMenuItem>
+                            )}
+                            <DropdownMenuItem onClick={() => handleDeleteSingle(cert)} className="text-destructive">
+                              <Trash2 className="mr-2 h-4 w-4" />
+                              Delete Permanently
+                            </DropdownMenuItem>
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+
           {/* Pagination */}
           {data && data.total > 0 && (
-            <div className="p-4 border-t border-border flex items-center justify-between text-sm text-muted-foreground flex-wrap gap-2">
-              <div>
-                Showing {(page - 1) * 25 + 1} to {Math.min(page * 25, data.total)} of {data.total} certificates
-              </div>
-              <div className="flex gap-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={page <= 1}
-                  onClick={() => handlePageChange(page - 1)}
-                >
-                  Previous
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={page * 25 >= data.total}
-                  onClick={() => handlePageChange(page + 1)}
-                >
-                  Next
-                </Button>
-              </div>
-            </div>
+            <TablePagination
+              page={page}
+              pageSize={25}
+              total={data.total}
+              onPageChange={handlePageChange}
+            />
           )}
         </div>
       </div>

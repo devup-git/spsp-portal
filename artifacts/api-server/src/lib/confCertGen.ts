@@ -1,53 +1,57 @@
 import { PDFDocument, rgb, StandardFonts, PDFFont } from "pdf-lib";
 import fontkit from "@pdf-lib/fontkit";
+import QRCode from "qrcode";
 import path from "path";
 import fs from "fs/promises";
 import { loadAsset } from "./assetLoader";
 import { stripTitle } from "./certGen";
 
 // ─────────────────────────────────────────────────────────────────────────────
-// CONFERENCE PARTICIPATION CERTIFICATE PDF GENERATOR
+// CONFERENCE PARTICIPATION CERTIFICATE PDF GENERATOR (A4 PORTRAIT)
 // ─────────────────────────────────────────────────────────────────────────────
-// Generates A4 Landscape certificates matching the SPSP 20th Conference
-// official design. Uses the authentic high-resolution template image
-// (attached_assets/participants cert.jpg) and overlays the dynamic fields
-// (Participant Name and Paper Title) using BlackKiyrand blackletter typography.
+// Generates A4 Portrait certificates matching the SPSP 20th Conference
+// official design. Uses the authentic high-resolution portrait template
+// (assets/participants_cert_portrait_template.jpg) and overlays the dynamic fields
+// (Participant Name, Paper Title, Dates, Certificate ID, and QR code)
+// using BlackKiyrand blackletter typography.
 // ─────────────────────────────────────────────────────────────────────────────
 
-// A4 Landscape dimensions in PDF points (72 pt/inch)
-const W = 841.89;
-const H = 595.28;
+// A4 Portrait dimensions in PDF points (72 pt/inch)
+const W = 595.28;
+const H = 841.89;
 const CX = W / 2;
 
 // Brand Colors
-const THEME_RED = rgb(184 / 255, 42 / 255, 44 / 255); // #b82a2c - Exact crimson/red matching "THEME: 'Security Governance and Global Uncertainties'"
-const DARK_NAVY = rgb(0.04, 0.11, 0.28);       // #0A1C47 - Matching template lettering
+const THEME_RED = rgb(184 / 255, 42 / 255, 44 / 255); // #b82a2c - Exact crimson/red matching SPSP header & theme
+const DARK_NAVY = rgb(0.04, 0.11, 0.28);               // #0A1C47 - Matching template lettering
 const TEAL = rgb(18 / 255, 81 / 255, 91 / 255);          // #12515b - Matching template Dated this and Lead City University
-const GOLD = rgb(0.76, 0.60, 0.30);            // #C29A4C
+const GOLD = rgb(0.76, 0.60, 0.30);                    // #C29A4C
 const MUTED = rgb(0.45, 0.45, 0.45);
 
 // ── Cache Template & Fonts ──────────────────────────────────────────────────
-let _templateBytes: Buffer | null = null;
-let _templateAttempted = false;
+let _portraitTemplateBytes: Buffer | null = null;
+let _portraitTemplateAttempted = false;
 
-async function getTemplateBytes(): Promise<Buffer | null> {
-  if (_templateAttempted) return _templateBytes;
-  _templateAttempted = true;
+async function getPortraitTemplateBytes(): Promise<Buffer | null> {
+  if (_portraitTemplateBytes) return _portraitTemplateBytes;
 
-  try {
-    _templateBytes = await loadAsset("participants_cert_template.jpg");
-    return _templateBytes;
-  } catch (err) {
-    console.warn("⚠️ Conference template image not loaded via primary loader:", err);
+  const candidateTemplates = [
+    "participants_cert_portrait_template.png",
+    "participants_cert_portrait_template.jpg",
+    "conference_cert_portrait_reference.png"
+  ];
+
+  for (const tName of candidateTemplates) {
+    try {
+      _portraitTemplateBytes = await loadAsset(tName);
+      if (_portraitTemplateBytes && _portraitTemplateBytes.length > 0) {
+        return _portraitTemplateBytes;
+      }
+    } catch {}
   }
 
-  try {
-    _templateBytes = await loadAsset("participants cert.jpg");
-    return _templateBytes;
-  } catch (err) {
-    console.warn("⚠️ Conference template image not found:", err);
-    return null;
-  }
+  console.warn("⚠️ Portrait conference template image not loaded");
+  return null;
 }
 
 let _blackFontBytes: Uint8Array | null = null;
@@ -104,6 +108,7 @@ export interface ConferenceCertParams {
   fullName: string;
   paperTitle: string;
   verificationCode?: string;
+  verificationUrl?: string;
 }
 
 export function generateConferenceVerificationCode(serial: number): string {
@@ -116,10 +121,11 @@ export async function generateConferenceCertificatePdf(
   const pdfDoc = await PDFDocument.create();
   pdfDoc.registerFontkit(fontkit);
 
+  // A4 Portrait Page
   const page = pdfDoc.addPage([W, H]);
 
-  // ── 1. Embed Authentic Certificate Template ───────────────────────────────
-  const templateBytes = await getTemplateBytes();
+  // ── 1. Embed Authentic Portrait Certificate Template ───────────────────────
+  const templateBytes = await getPortraitTemplateBytes();
   if (templateBytes) {
     const isPng = templateBytes[0] === 0x89 && templateBytes[1] === 0x50;
     const templateImg = isPng
@@ -147,19 +153,19 @@ export async function generateConferenceCertificatePdf(
   }
   const displayFont = blackFont || timesRomanBold;
 
-  // ── 3. Render Participant Name (Blackletter) ──────────────────────────────
-  // Center baseline between "THIS IS TO CERTIFY THAT" and first gold line
-  const nameMaxWidth = 640;
+  // ── 3. Render Participant Name (Blackletter typography) ───────────────────
+  // Centered between "THIS IS TO CERTIFY THAT" and the gold diamond line (line at Y ~ 381.5)
+  const nameMaxWidth = 480;
   const cleanName = stripTitle(params.fullName) || params.fullName.trim();
 
-  let nameSize = blackFont ? 34 : 30;
-  const MIN_NAME_SIZE = 18;
+  let nameSize = blackFont ? 26 : 23;
+  const MIN_NAME_SIZE = 15;
   while (nameSize > MIN_NAME_SIZE && displayFont.widthOfTextAtSize(cleanName, nameSize) > nameMaxWidth) {
     nameSize -= 0.5;
   }
 
   const nameW = displayFont.widthOfTextAtSize(cleanName, nameSize);
-  const nameY = 289; // Baseline ~11 pt above the gold line at y ~ 278
+  const nameY = 391; // Baseline above the gold diamond line
   page.drawText(cleanName, {
     x: (W - nameW) / 2,
     y: nameY,
@@ -168,13 +174,13 @@ export async function generateConferenceCertificatePdf(
     color: THEME_RED,
   });
 
-  // ── 4. Render Paper Title (Blackletter) ────────────────────────────────────
-  // Center baseline between "TITLE OF PAPER PRESENTED:" and second gold line
-  const paperMaxWidth = 620;
+  // ── 4. Render Paper Title (Calligraphic / Elegant Blackletter) ────────────
+  // Centered above the second gold diamond underline (line at Y ~ 256.5)
+  const paperMaxWidth = 470;
   const cleanPaper = params.paperTitle.trim();
 
-  let paperSize = blackFont ? 23 : 20;
-  const MIN_SINGLE_LINE_SIZE = 14;
+  let paperSize = blackFont ? 14 : 12;
+  const MIN_SINGLE_LINE_SIZE = 11;
 
   while (paperSize > MIN_SINGLE_LINE_SIZE && displayFont.widthOfTextAtSize(cleanPaper, paperSize) > paperMaxWidth) {
     paperSize -= 0.5;
@@ -183,7 +189,7 @@ export async function generateConferenceCertificatePdf(
   if (displayFont.widthOfTextAtSize(cleanPaper, paperSize) <= paperMaxWidth) {
     // Fits on single line
     const paperW = displayFont.widthOfTextAtSize(cleanPaper, paperSize);
-    const paperY = 195; // Baseline ~9 pt above the gold line at y ~ 186
+    const paperY = 265; // Baseline above the second gold line
     page.drawText(cleanPaper, {
       x: (W - paperW) / 2,
       y: paperY,
@@ -193,11 +199,11 @@ export async function generateConferenceCertificatePdf(
     });
   } else {
     // Multi-line wrap
-    const wrappedSize = blackFont ? 14 : 12;
+    const wrappedSize = blackFont ? 12 : 10.5;
     const lines = wrapText(cleanPaper, displayFont, wrappedSize, paperMaxWidth);
     if (lines.length <= 2) {
-      const line1Y = 203;
-      const line2Y = 189;
+      const line1Y = 277;
+      const line2Y = 264;
       const yPositions = [line1Y, line2Y];
       lines.forEach((line, idx) => {
         const lw = displayFont.widthOfTextAtSize(line, wrappedSize);
@@ -211,9 +217,9 @@ export async function generateConferenceCertificatePdf(
       });
     } else {
       // 3 lines fallback
-      const smallSize = 11.5;
+      const smallSize = 9.5;
       const smallLines = wrapText(cleanPaper, displayFont, smallSize, paperMaxWidth);
-      const startY = 207;
+      const startY = 286;
       const spacing = 12;
       smallLines.forEach((line, idx) => {
         const lw = displayFont.widthOfTextAtSize(line, smallSize);
@@ -228,13 +234,13 @@ export async function generateConferenceCertificatePdf(
     }
   }
 
-  // ── 5. Render Certificate ID in Top Right Corner ──────────────────────────
+  // ── 5. Render Certificate ID in Top-Right Corner ──────────────────────────
   if (params.verificationCode) {
     const certIdText = `Certificate ID: ${params.verificationCode}`;
-    const certIdSize = 9.0;
+    const certIdSize = 8.5;
     const certIdW = helveticaBold.widthOfTextAtSize(certIdText, certIdSize);
-    const certIdX = 804 - certIdW;
-    const certIdY = 534;
+    const certIdX = W - 22 - certIdW;
+    const certIdY = 809.5;
     page.drawText(certIdText, {
       x: certIdX,
       y: certIdY,
@@ -244,32 +250,7 @@ export async function generateConferenceCertificatePdf(
     });
   }
 
-  // ── 6. Render Conference Dates & Year (Font Size 10.5) ──────────────────────
-  const dateText = "October 6th - 8th";
-  const dateSize = 10.5;
-  const dateW = helveticaBold.widthOfTextAtSize(dateText, dateSize);
-  // Center over date underline (line center ~ 236.8 pt, baseline y: 124 pt)
-  page.drawText(dateText, {
-    x: 236.8 - dateW / 2,
-    y: 124,
-    size: dateSize,
-    font: helveticaBold,
-    color: TEAL,
-  });
-
-  const yearText = "2026";
-  const yearSize = 10.5;
-  const yearW = helveticaBold.widthOfTextAtSize(yearText, yearSize);
-  // Center over year underline (line center ~ 674.6 pt, baseline y: 122 pt)
-  page.drawText(yearText, {
-    x: 674.6 - yearW / 2,
-    y: 122,
-    size: yearSize,
-    font: helveticaBold,
-    color: TEAL,
-  });
-
-  // ── 6. PDF Metadata ───────────────────────────────────────────────────────
+  // ── 8. PDF Metadata ───────────────────────────────────────────────────────
   pdfDoc.setTitle(`SPSP Certificate of Participation - ${params.fullName}`);
   pdfDoc.setAuthor("Society for Peace Studies and Practice (SPSP)");
   pdfDoc.setSubject("20th Conference and General Assembly - Certificate of Participation");

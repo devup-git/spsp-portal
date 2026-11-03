@@ -134,6 +134,36 @@ router.get(["/verify/*codeOrSlug", "/verify"], verificationRateLimiter, async (r
     }
 
     if (!rows || rows.length === 0) {
+      // 4. Fallback: check conference participants table for unified verification
+      const { data: confRows, error: confErr } = await supabase
+        .from("conference_participants")
+        .select("*")
+        .or(`verification_code.ilike.${queryParam},full_name.ilike.%${queryParam}%`)
+        .limit(1);
+
+      if (!confErr && confRows && confRows.length > 0) {
+        const conf = confRows[0];
+        const payload = {
+          found: true,
+          isConference: true,
+          type: "conference",
+          participant: {
+            id: conf.id,
+            fullName: conf.full_name,
+            paperTitle: conf.paper_title,
+            institution: conf.institution,
+            verificationCode: conf.verification_code,
+            verificationUrl: conf.verification_url,
+            pdfUrl: conf.pdf_url,
+            status: conf.status,
+          },
+          conferenceRedirectUrl: `/conference/verify/${encodeURIComponent(conf.verification_code)}`,
+        };
+        verifyCache.set(cacheKey, { data: payload, timestamp: Date.now() });
+        res.json(payload);
+        return;
+      }
+
       res.status(404).json({ error: "Certificate not found", found: false, certificate: null });
       return;
     }

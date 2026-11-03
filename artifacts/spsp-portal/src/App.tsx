@@ -22,9 +22,12 @@ const ConferenceNewCertificate = lazy(() => import("@/pages/ConferenceNewCertifi
 const ConferenceBulkRegister = lazy(() => import("@/pages/ConferenceBulkRegister"));
 const ConferenceCertDownload = lazy(() => import("@/pages/ConferenceCertDownload"));
 const ConferenceVerify = lazy(() => import("@/pages/ConferenceVerify"));
+const CertificateSupport = lazy(() => import("@/pages/CertificateSupport"));
+const CertificateRequests = lazy(() => import("@/pages/CertificateRequests"));
 const NotFound = lazy(() => import("@/pages/not-found"));
 
-import { SupabaseAuthProvider, useAuth } from "@/components/SupabaseAuthProvider";
+import { Redirect } from "wouter";
+import { SupabaseAuthProvider, useAuth, useUser } from "@/components/SupabaseAuthProvider";
 import { supabase } from "@/lib/supabaseClient";
 import { setAuthTokenGetter } from "@workspace/api-client-react";
 
@@ -41,6 +44,11 @@ setAuthTokenGetter(async () => {
 const basePath = import.meta.env.BASE_URL.replace(/\/$/, "");
 
 function HomeRedirect() {
+  const { user, isLoaded } = useUser();
+  const email = (user?.email || user?.primaryEmailAddress?.emailAddress || "").toLowerCase().trim();
+  if (isLoaded && user && email !== "rextofiz@gmail.com") {
+    return <Redirect to="/conference/register" />;
+  }
   return <Home />;
 }
 
@@ -96,9 +104,16 @@ function SupabaseProviderWithRoutes() {
               <Route path="/admin/conference/new" component={ConferenceNewCertificate} />
               <Route path="/admin/conference/register" component={ConferenceNewCertificate} />
               <Route path="/admin/conference/bulk" component={ConferenceBulkRegister} />
+              <Route path="/conference/register" component={ConferenceNewCertificate} />
+              <Route path="/conference/new" component={ConferenceNewCertificate} />
               <Route path="/conference/download/:token" component={ConferenceCertDownload} />
               <Route path="/conference/verify" component={ConferenceVerify} />
+              <Route path="/conference/verify/:code" component={ConferenceVerify} />
               <Route path="/conference/verify/*?" component={ConferenceVerify} />
+              <Route path="/support" component={CertificateSupport} />
+              <Route path="/corrections" component={CertificateSupport} />
+              <Route path="/claim" component={CertificateSupport} />
+              <Route path="/admin/requests" component={CertificateRequests} />
               <Route component={NotFound} />
             </Switch>
           </Suspense>

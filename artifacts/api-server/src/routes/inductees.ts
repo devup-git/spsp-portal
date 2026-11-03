@@ -205,10 +205,6 @@ router.post("/inductees/:id/approve", requireAuth, async (req, res): Promise<voi
       });
 
       const pdfFilename = `${verificationCode}.pdf`;
-      await supabase.storage
-        .from("certificates")
-        .upload(pdfFilename, pdfBytes, { contentType: "application/pdf", upsert: true });
-
       pdfUrl = `/api/certificates/pdf/${pdfFilename}`;
 
       // Insert into certificates table

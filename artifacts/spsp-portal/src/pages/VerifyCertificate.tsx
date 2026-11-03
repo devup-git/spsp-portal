@@ -115,6 +115,12 @@ export default function VerifyCertificate() {
         const cleanForApi = queryParam.replace(/\//g, "-");
         const res = await fetch(`/api/verify/${encodeURIComponent(cleanForApi)}`);
         const json = await res.json();
+
+        if (json.isConference && json.conferenceRedirectUrl) {
+          setLocation(json.conferenceRedirectUrl);
+          return;
+        }
+
         if (!res.ok || !json.found || !json.certificate) {
           setIsError(true);
           setData(null);

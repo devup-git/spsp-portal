@@ -54,6 +54,34 @@ export default function HardcopyOrders() {
   const [search, setSearch] = useState("");
   const [updatingId, setUpdatingId] = useState<string | null>(null);
 
+  // URL state persistence
+  useEffect(() => {
+    const params = new URLSearchParams();
+    if (statusFilter !== "all") params.set("status", statusFilter);
+    if (search) params.set("search", search);
+    const query = params.toString();
+    const newUrl = query ? `${window.location.pathname}?${query}` : window.location.pathname;
+    window.history.replaceState(null, "", newUrl);
+  }, [statusFilter, search]);
+
+  // Scroll position persistence
+  useEffect(() => {
+    let scrollTimer: any;
+    const onScroll = () => {
+      clearTimeout(scrollTimer);
+      scrollTimer = setTimeout(() => {
+        try {
+          sessionStorage.setItem("spsp_orders_scrollY", String(window.scrollY || 0));
+        } catch {}
+      }, 150);
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      clearTimeout(scrollTimer);
+    };
+  }, []);
+
   const fetchOrders = async () => {
     setIsLoading(true);
     try {
@@ -61,6 +89,15 @@ export default function HardcopyOrders() {
       const data = await res.json();
       if (res.ok) {
         setOrders(data.orders || []);
+        setTimeout(() => {
+          try {
+            const savedY = sessionStorage.getItem("spsp_orders_scrollY");
+            if (savedY) {
+              const y = parseFloat(savedY);
+              if (!isNaN(y) && y > 0) window.scrollTo({ top: y, behavior: "instant" });
+            }
+          } catch {}
+        }, 80);
       }
     } catch {
       toast({ title: "Failed to load dispatch orders", variant: "destructive" });

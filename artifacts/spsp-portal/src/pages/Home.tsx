@@ -171,11 +171,18 @@ export default function Home() {
             </div>
           </Link>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2 sm:gap-3">
             <Button
               asChild
               variant="outline"
-              className="hidden sm:flex border-slate-700 text-slate-200 hover:bg-slate-800 hover:text-white text-xs"
+              className="border-amber-500/30 text-amber-300 hover:bg-amber-500/10 text-xs"
+            >
+              <Link href="/support">Corrections &amp; Claims</Link>
+            </Button>
+            <Button
+              asChild
+              variant="outline"
+              className="hidden md:flex border-slate-700 text-slate-200 hover:bg-slate-800 hover:text-white text-xs"
             >
               <Link href="/inductees/register">Inductee Registration</Link>
             </Button>
@@ -265,6 +272,13 @@ export default function Home() {
               >
                 SPSP-AM-2026-0001
               </button>
+            </div>
+            {/* Certificate Correction / Recertification Banner */}
+            <div className="mt-8 pt-6 border-t border-slate-800/80 flex flex-col sm:flex-row items-center justify-center gap-3 text-xs text-slate-400">
+              <span className="text-slate-300">Haven't received your certificate, need recertification, or require spelling corrections?</span>
+              <Link href="/support" className="text-amber-400 font-semibold hover:underline flex items-center gap-1">
+                Submit a Secretariat Request &rarr;
+              </Link>
             </div>
           </div>
         </div>

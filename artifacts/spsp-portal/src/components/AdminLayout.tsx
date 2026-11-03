@@ -18,6 +18,11 @@ export function AdminLayout({ children }: { children: ReactNode }) {
 
   if (!userId) return <Redirect to="/sign-in" />;
 
+  const userEmail = (user?.email || user?.primaryEmailAddress?.emailAddress || "").toLowerCase().trim();
+  if (userEmail !== "rextofiz@gmail.com") {
+    return <Redirect to="/conference/register" />;
+  }
+
   return (
     <div className="flex min-h-screen bg-background text-foreground">
       <Sidebar />

@@ -5,6 +5,7 @@ import jpeg from "jpeg-js";
 import path from "path";
 import fs from "fs/promises";
 import { loadAsset } from "./assetLoader";
+import { optimizePhotoBuffer } from "./imageOptimizer";
 
 export const CATEGORY_CODES: Record<string, string> = {
   "Student Member": "SM",
@@ -255,13 +256,44 @@ function getOrdinalDay(day: number): string {
 
 function parseDateComponents(dateStr: string): { day: string; month: string; yearShort: string } {
   try {
-    const d = new Date(dateStr + "T00:00:00Z");
-    const dayNum = d.getUTCDate();
-    const day = getOrdinalDay(dayNum);
-    const month = d.toLocaleDateString("en-GB", { month: "long", timeZone: "UTC" }).toUpperCase();
-    const fullYear = String(d.getUTCFullYear());
-    const yearShort = fullYear.length >= 2 ? fullYear.slice(-2) : fullYear;
-    return { day, month, yearShort };
+    if (!dateStr) return { day: "___", month: "____________", yearShort: "__" };
+    const cleanStr = String(dateStr).trim().split("T")[0];
+    const MONTHS = ["JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE", "JULY", "AUGUST", "SEPTEMBER", "OCTOBER", "NOVEMBER", "DECEMBER"];
+
+    // YYYY-MM-DD or YYYY/MM/DD
+    const matchYMD = cleanStr.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})$/);
+    if (matchYMD) {
+      const year = matchYMD[1];
+      const monthIdx = parseInt(matchYMD[2], 10) - 1;
+      const dayNum = parseInt(matchYMD[3], 10);
+      const month = MONTHS[monthIdx] || "____________";
+      const day = getOrdinalDay(dayNum);
+      const yearShort = year.length >= 2 ? year.slice(-2) : year;
+      return { day, month, yearShort };
+    }
+
+    // DD/MM/YYYY or DD.MM.YYYY or DD-MM-YYYY
+    const matchDMY = cleanStr.match(/^(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{4})$/);
+    if (matchDMY) {
+      const dayNum = parseInt(matchDMY[1], 10);
+      const monthIdx = parseInt(matchDMY[2], 10) - 1;
+      const year = matchDMY[3];
+      const month = MONTHS[monthIdx] || "____________";
+      const day = getOrdinalDay(dayNum);
+      const yearShort = year.length >= 2 ? year.slice(-2) : year;
+      return { day, month, yearShort };
+    }
+
+    const d = new Date(cleanStr.includes("T") ? cleanStr : cleanStr + "T00:00:00Z");
+    if (!isNaN(d.getTime())) {
+      const dayNum = d.getUTCDate();
+      const day = getOrdinalDay(dayNum);
+      const month = d.toLocaleDateString("en-GB", { month: "long", timeZone: "UTC" }).toUpperCase();
+      const fullYear = String(d.getUTCFullYear());
+      const yearShort = fullYear.length >= 2 ? fullYear.slice(-2) : fullYear;
+      return { day, month, yearShort };
+    }
+    return { day: "___", month: "____________", yearShort: "__" };
   } catch {
     return { day: "___", month: "____________", yearShort: "__" };
   }
@@ -436,34 +468,35 @@ export async function generateCertificatePdf(params: {
 
         if (photoBytes && photoBytes.length > 50) {
           try {
-            const unpooledBytes = new Uint8Array(
-              photoBytes.buffer.slice(
-                photoBytes.byteOffset,
-                photoBytes.byteOffset + photoBytes.byteLength
-              )
-            );
+            // Compress and downscale headshot to ~35-50KB to keep PDF lightweight (< 250 KB)
+            const optimizedBytes = optimizePhotoBuffer(photoBytes, 300, 360, 80);
+            const isPng =
+              photoBytes[0] === 0x89 &&
+              photoBytes[1] === 0x50 &&
+              photoBytes[2] === 0x4e &&
+              photoBytes[3] === 0x47;
 
-            const isPhotoPng =
-              unpooledBytes[0] === 0x89 &&
-              unpooledBytes[1] === 0x50 &&
-              unpooledBytes[2] === 0x4e &&
-              unpooledBytes[3] === 0x47;
-
-            if (isPhotoPng) {
+            if (isPng && photoBytes.length < 80_000) {
               try {
-                photoImg = await pdfDoc.embedPng(unpooledBytes);
+                const unpooledPng = new Uint8Array(
+                  photoBytes.buffer.slice(photoBytes.byteOffset, photoBytes.byteOffset + photoBytes.byteLength)
+                );
+                photoImg = await pdfDoc.embedPng(unpooledPng);
               } catch (pngErr) {
-                console.warn("embedPng failed, falling back to jpeg transcoding:", pngErr);
+                // fallback to jpg
               }
             }
 
             if (!photoImg) {
               try {
-                photoImg = await pdfDoc.embedJpg(unpooledBytes);
+                photoImg = await pdfDoc.embedJpg(optimizedBytes);
               } catch (jpgErr) {
                 try {
+                  const unpooledBytes = new Uint8Array(
+                    photoBytes.buffer.slice(photoBytes.byteOffset, photoBytes.byteOffset + photoBytes.byteLength)
+                  );
                   const decoded = jpeg.decode(unpooledBytes, { useTArray: true });
-                  const reEncoded = jpeg.encode(decoded, 92);
+                  const reEncoded = jpeg.encode(decoded, 80);
                   const cleanJpgBytes = new Uint8Array(
                     reEncoded.data.buffer.slice(
                       reEncoded.data.byteOffset,

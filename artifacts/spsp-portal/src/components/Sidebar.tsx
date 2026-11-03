@@ -1,6 +1,6 @@
 import { Link, useLocation } from "wouter";
 import { useClerk, useUser } from "@/components/SupabaseAuthProvider";
-import { LayoutDashboard, FileText, PlusCircle, LogOut, Globe, Upload, UserCheck, Package, GraduationCap } from "lucide-react";
+import { LayoutDashboard, FileText, PlusCircle, LogOut, Globe, Upload, UserCheck, Package, GraduationCap, ClipboardList } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 const basePath = import.meta.env.BASE_URL.replace(/\/$/, "");
@@ -14,6 +14,7 @@ export const NAV_ITEMS = [
   { href: "/admin/orders", label: "Hardcopy Orders", icon: Package },
   { href: "/admin/conference/participants", label: "Conference Roster", icon: GraduationCap },
   { href: "/admin/conference/new", label: "Conference Registration", icon: PlusCircle },
+  { href: "/admin/requests", label: "Requests & Corrections", icon: ClipboardList },
 ];
 
 export function NavLinks({ className, onItemClick }: { className?: string; onItemClick?: () => void }) {

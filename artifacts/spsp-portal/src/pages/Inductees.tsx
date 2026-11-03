@@ -100,6 +100,24 @@ export default function Inductees() {
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
+  // Scroll position persistence
+  useEffect(() => {
+    let scrollTimer: any;
+    const onScroll = () => {
+      clearTimeout(scrollTimer);
+      scrollTimer = setTimeout(() => {
+        try {
+          sessionStorage.setItem("spsp_inductees_scrollY", String(window.scrollY || 0));
+        } catch {}
+      }, 150);
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      clearTimeout(scrollTimer);
+    };
+  }, []);
+
   const portalOrigin = window.location.origin;
   const shareableRegistrationUrl = `${portalOrigin}/inductees/register?cohort=${encodeURIComponent(cohortName)}`;
 
@@ -112,6 +130,15 @@ export default function Inductees() {
       const data = await res.json();
       if (res.ok) {
         setSubmissions(data.submissions || []);
+        setTimeout(() => {
+          try {
+            const savedY = sessionStorage.getItem("spsp_inductees_scrollY");
+            if (savedY) {
+              const y = parseFloat(savedY);
+              if (!isNaN(y) && y > 0) window.scrollTo({ top: y, behavior: "instant" });
+            }
+          } catch {}
+        }, 80);
       } else {
         toast({ title: data.error || "Failed to load inductees", variant: "destructive" });
       }

@@ -1,12 +1,26 @@
 import { useState, useEffect } from "react";
-import { useParams, Link } from "wouter";
-import { ShieldCheck, XCircle, Loader2, Award, Calendar, MapPin, FileText, ArrowLeft } from "lucide-react";
+import { useParams, useLocation, Link } from "wouter";
+import {
+  ShieldCheck,
+  XCircle,
+  Loader2,
+  Calendar,
+  MapPin,
+  FileText,
+  ArrowLeft,
+  Search,
+  Download,
+  ExternalLink,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { useUser } from "@/components/SupabaseAuthProvider";
 
 const API_BASE = "/api";
 const basePath = import.meta.env.BASE_URL.replace(/\/$/, "");
 
 interface ParticipantData {
+  id?: string;
   fullName: string;
   paperTitle: string;
   institution?: string | null;
@@ -15,40 +29,75 @@ interface ParticipantData {
 }
 
 export default function ConferenceVerify() {
-  const params = useParams<{ code: string }>();
-  const code = params?.code;
+  const params = useParams<any>();
+  const [location, setLocation] = useLocation();
 
+  // Robust code extraction across all routing patterns and query parameters
+  let rawCode = (params?.code || params?.["*"] || params?.["0"] || "") as string;
+  if (!rawCode && typeof window !== "undefined") {
+    const pathname = window.location.pathname;
+    const match = pathname.match(/\/conference\/verify\/(.+)$/);
+    if (match && match[1]) {
+      rawCode = match[1];
+    } else {
+      const urlParams = new URLSearchParams(window.location.search);
+      rawCode = urlParams.get("code") || urlParams.get("q") || urlParams.get("id") || "";
+    }
+  }
+
+  const code = decodeURIComponent(rawCode).trim().replace(/^\/+|\/+$/g, "");
+
+  const [searchInput, setSearchInput] = useState(code);
   const [participant, setParticipant] = useState<ParticipantData | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(Boolean(code));
   const [notFound, setNotFound] = useState(false);
+
+  const { user } = useUser();
+  const userEmail = (user?.email || user?.primaryEmailAddress?.emailAddress || "").toLowerCase().trim();
+  const isSuperAdmin = userEmail === "rextofiz@gmail.com";
 
   useEffect(() => {
     if (!code) {
-      setNotFound(true);
       setLoading(false);
+      setParticipant(null);
+      setNotFound(false);
       return;
     }
 
+    setLoading(true);
+    setNotFound(false);
+
     (async () => {
       try {
-        const res = await fetch(`${API_BASE}/conference/verify/${code}`);
+        const res = await fetch(`${API_BASE}/conference/verify/${encodeURIComponent(code)}`);
         if (res.ok) {
           const data = await res.json();
           if (data.found && data.participant) {
             setParticipant(data.participant);
+            setNotFound(false);
           } else {
             setNotFound(true);
+            setParticipant(null);
           }
         } else {
           setNotFound(true);
+          setParticipant(null);
         }
       } catch {
         setNotFound(true);
+        setParticipant(null);
       } finally {
         setLoading(false);
       }
     })();
   }, [code]);
+
+  const handleManualSearch = (e: React.FormEvent) => {
+    e.preventDefault();
+    const query = searchInput.trim();
+    if (!query) return;
+    setLocation(`/conference/verify/${encodeURIComponent(query)}`);
+  };
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-teal-950 flex flex-col items-center justify-center p-4">
@@ -61,11 +110,13 @@ export default function ConferenceVerify() {
       <div className="relative z-10 w-full max-w-lg">
         {/* Header Branding */}
         <div className="text-center mb-8">
-          <img
-            src={`${basePath}/logo.jpeg`}
-            alt="SPSP Logo"
-            className="h-16 w-16 mx-auto bg-white rounded-xl p-1.5 shadow-xl shadow-black/20 object-contain mb-4"
-          />
+          <Link href="/">
+            <img
+              src={`${basePath}/logo.jpeg`}
+              alt="SPSP Logo"
+              className="h-16 w-16 mx-auto bg-white rounded-xl p-1.5 shadow-xl shadow-black/20 object-contain mb-4 cursor-pointer hover:scale-105 transition-transform"
+            />
+          </Link>
           <h2 className="text-white/90 text-sm font-semibold tracking-widest uppercase">
             Society for Peace Studies and Practice
           </h2>
@@ -76,6 +127,29 @@ export default function ConferenceVerify() {
 
         {/* Verification Card */}
         <div className="bg-white/[0.07] backdrop-blur-xl rounded-2xl border border-white/10 overflow-hidden shadow-2xl">
+          {/* Quick Search bar if empty or not found */}
+          {(!code || notFound) && (
+            <div className="p-6 border-b border-white/10 bg-white/[0.02]">
+              <form onSubmit={handleManualSearch} className="flex gap-2">
+                <div className="relative flex-1">
+                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-white/40" />
+                  <Input
+                    placeholder="Enter code (e.g. CONF-2024-001)..."
+                    value={searchInput}
+                    onChange={(e) => setSearchInput(e.target.value)}
+                    className="pl-9 bg-black/40 border-white/20 text-white placeholder:text-white/40 focus:border-amber-400"
+                  />
+                </div>
+                <Button
+                  type="submit"
+                  className="bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-slate-950 font-semibold"
+                >
+                  Verify
+                </Button>
+              </form>
+            </div>
+          )}
+
           {loading ? (
             <div className="p-12 text-center">
               <Loader2 className="h-10 w-10 animate-spin text-teal-400 mx-auto mb-4" />
@@ -89,14 +163,29 @@ export default function ConferenceVerify() {
               <div>
                 <h3 className="text-white font-bold text-lg">Certificate Not Found</h3>
                 <p className="text-white/60 text-sm mt-1 max-w-xs mx-auto">
-                  No conference participation record matches code <span className="font-mono text-amber-300">{code}</span>.
+                  {code ? (
+                    <>
+                      No conference participation record matches code{" "}
+                      <span className="font-mono text-amber-300 font-semibold">{code}</span>.
+                    </>
+                  ) : (
+                    "Please enter a valid conference verification code above."
+                  )}
                 </p>
               </div>
-              <Link href="/">
-                <Button variant="outline" className="border-white/20 text-white hover:bg-white/10 mt-4">
-                  <ArrowLeft className="h-4 w-4 mr-2" /> Back to SPSP Portal
-                </Button>
-              </Link>
+              <div className="flex flex-col sm:flex-row gap-2 justify-center pt-2">
+                <Link href={isSuperAdmin ? "/" : "/conference/register"}>
+                  <Button variant="outline" className="border-white/20 text-white hover:bg-white/10 w-full sm:w-auto">
+                    <ArrowLeft className="h-4 w-4 mr-2" />
+                    {isSuperAdmin ? "Back to Portal" : "Conference Register"}
+                  </Button>
+                </Link>
+                <Link href="/support">
+                  <Button variant="secondary" className="bg-teal-500/20 text-teal-300 hover:bg-teal-500/30 w-full sm:w-auto">
+                    Submit Correction Request
+                  </Button>
+                </Link>
+              </div>
             </div>
           ) : (
             <>
@@ -108,7 +197,7 @@ export default function ConferenceVerify() {
                   </div>
                   <div>
                     <span className="text-emerald-400 text-xs font-semibold uppercase tracking-wider block">
-                      ✓ Authentic Certificate
+                      ✓ Official &amp; Verified Certificate
                     </span>
                     <h1 className="text-white font-bold text-lg">Certificate of Participation</h1>
                   </div>
@@ -180,11 +269,21 @@ export default function ConferenceVerify() {
                   </div>
                 </div>
 
-                {/* Return button */}
-                <div className="pt-2">
-                  <Link href="/">
+                {/* Action buttons */}
+                <div className="pt-2 flex flex-col sm:flex-row gap-2">
+                  <a
+                    href={`/api/conference/pdf/conf-${encodeURIComponent(participant.verificationCode)}.pdf`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="flex-1"
+                  >
+                    <Button className="w-full bg-amber-500 hover:bg-amber-600 text-slate-950 font-semibold shadow-lg shadow-amber-500/20">
+                      <Download className="h-4 w-4 mr-2" /> Download A4 Portrait PDF
+                    </Button>
+                  </a>
+                  <Link href="/support" className="flex-1">
                     <Button variant="outline" className="w-full border-white/10 text-white/80 hover:bg-white/10 hover:text-white">
-                      <ArrowLeft className="h-4 w-4 mr-2" /> Return to SPSP Portal
+                      Need Corrections?
                     </Button>
                   </Link>
                 </div>

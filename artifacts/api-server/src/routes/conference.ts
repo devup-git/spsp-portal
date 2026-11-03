@@ -5,6 +5,7 @@ import { sendConferenceCertificateEmail } from "../lib/confEmail";
 import { logger } from "../lib/logger";
 import { randomUUID } from "crypto";
 import { requireAuth } from "../middlewares/auth";
+import { publicFormRateLimiter } from "../middlewares/rateLimit";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // CONFERENCE PARTICIPATION CERTIFICATE ROUTES
@@ -22,6 +23,21 @@ function getBaseUrl(): string {
   if (process.env.VERCEL_URL) return `https://${process.env.VERCEL_URL}`;
   if (process.env.REPLIT_DOMAINS) return `https://${process.env.REPLIT_DOMAINS.split(",")[0]}`;
   return "https://spsp.org.ng";
+}
+
+function normalizeConfName(s?: string | null): string {
+  return (s || "")
+    .toLowerCase()
+    .replace(/^(dr|prof|mr|mrs|ms|miss|chief|engr|barr|arc|hon|rev|pastor|alhaji|hajiya)\.?\s+/gi, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function normalizeConfPaper(s?: string | null): string {
+  return (s || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
 }
 
 function mapDbRow(row: any) {
@@ -83,26 +99,14 @@ async function createParticipantRecord(data: {
   const verificationUrl = `${baseUrl}/conference/verify/${verificationCode}`;
   const downloadUrl = `${baseUrl}/conference/download/${downloadToken}`;
 
-  // Generate PDF
+  // Generate PDF in memory to validate formatting
   const pdfBytes = await generateConferenceCertificatePdf({
     fullName: data.fullName,
     paperTitle: data.paperTitle,
     verificationCode,
   });
 
-  // Upload PDF to Supabase Storage
   const pdfFilename = `conf-${verificationCode}.pdf`;
-  const { error: uploadError } = await supabase.storage
-    .from("certificates")
-    .upload(pdfFilename, pdfBytes, {
-      contentType: "application/pdf",
-      upsert: true,
-    });
-
-  if (uploadError) {
-    throw new Error(`Storage upload failed: ${uploadError.message}`);
-  }
-
   const pdfUrl = `/api/conference/pdf/${pdfFilename}`;
 
   // Insert into database
@@ -132,8 +136,8 @@ async function createParticipantRecord(data: {
 // ADMIN ROUTES
 // ─────────────────────────────────────────────────────────────────────────────
 
-// ── POST /conference/participants — Register a single participant ─────────────
-router.post("/conference/participants", requireAuth, async (req, res): Promise<void> => {
+// ── POST /conference/participants — Register a single participant (Shared Registration Form) ──
+router.post("/conference/participants", publicFormRateLimiter, async (req, res): Promise<void> => {
   try {
     const { fullName, email, paperTitle, institution, sendEmail } = req.body;
 
@@ -142,12 +146,53 @@ router.post("/conference/participants", requireAuth, async (req, res): Promise<v
       return;
     }
 
-    const { record, pdfBytes } = await createParticipantRecord({
-      fullName,
-      email: email || null,
-      paperTitle,
-      institution: institution || null,
-    });
+    const targetNameKey = normalizeConfName(fullName);
+    const targetPaperKey = normalizeConfPaper(paperTitle);
+    let record: any = null;
+    let deduplicated = false;
+
+    if (targetNameKey && targetPaperKey) {
+      const { data: candidates } = await supabase
+        .from("conference_participants")
+        .select("*")
+        .eq("status", "active");
+
+      const existing = (candidates || []).find(
+        (r) =>
+          normalizeConfName(r.full_name) === targetNameKey &&
+          normalizeConfPaper(r.paper_title) === targetPaperKey
+      );
+
+      if (existing) {
+        deduplicated = true;
+        const updates: Record<string, any> = {};
+        const cleanEmail = email?.trim().toLowerCase() || null;
+        const cleanInst = institution?.trim() || null;
+        if (cleanEmail && cleanEmail !== existing.email) updates.email = cleanEmail;
+        if (cleanInst && cleanInst !== existing.institution) updates.institution = cleanInst;
+
+        if (Object.keys(updates).length > 0) {
+          const { data: updatedRows } = await supabase
+            .from("conference_participants")
+            .update({ ...updates, updated_at: new Date().toISOString() })
+            .eq("id", existing.id)
+            .select();
+          record = updatedRows?.[0] || { ...existing, ...updates };
+        } else {
+          record = existing;
+        }
+      }
+    }
+
+    if (!record) {
+      const created = await createParticipantRecord({
+        fullName,
+        email: email || null,
+        paperTitle,
+        institution: institution || null,
+      });
+      record = created.record;
+    }
 
     const mapped = mapDbRow(record);
 
@@ -156,9 +201,9 @@ router.post("/conference/participants", requireAuth, async (req, res): Promise<v
       const baseUrl = getBaseUrl();
       const downloadUrl = `${baseUrl}/conference/download/${record.download_token}`;
       sendConferenceCertificateEmail({
-        fullName,
+        fullName: record.full_name,
         email: email.trim().toLowerCase(),
-        paperTitle,
+        paperTitle: record.paper_title,
         downloadUrl,
         verificationCode: record.verification_code,
       }).then(async (sent) => {
@@ -170,7 +215,7 @@ router.post("/conference/participants", requireAuth, async (req, res): Promise<v
       });
     }
 
-    res.status(201).json(mapped);
+    res.status(deduplicated ? 200 : 201).json({ ...mapped, participant: mapped, deduplicated });
   } catch (err: any) {
     logger.error({ err }, "Error creating conference participant");
     res.status(500).json({ error: err.message || "Failed to create participant" });
@@ -379,22 +424,14 @@ router.post("/conference/participants/:id/regenerate", requireAuth, async (req, 
     });
 
     const pdfFilename = `conf-${p.verification_code}.pdf`;
-    const { error: uploadError } = await supabase.storage
-      .from("certificates")
-      .upload(pdfFilename, pdfBytes, {
-        contentType: "application/pdf",
-        upsert: true,
-      });
-
-    if (uploadError) {
-      throw new Error(`Storage upload failed: ${uploadError.message}`);
-    }
+    const pdfUrl = `/api/conference/pdf/${pdfFilename}`;
+    await supabase.from("conference_participants").update({ pdf_url: pdfUrl }).eq("id", p.id);
 
     res.json({
       success: true,
       message: "Certificate PDF regenerated successfully",
       verificationCode: p.verification_code,
-      pdfUrl: `/api/conference/pdf/${pdfFilename}`,
+      pdfUrl,
     });
   } catch (err: any) {
     logger.error({ err }, "Error regenerating conference certificate");
@@ -428,22 +465,7 @@ router.post("/conference/participants/bulk-regenerate", requireAuth, async (req,
 
     for (const p of rows) {
       try {
-        const pdfBytes = await generateConferenceCertificatePdf({
-          fullName: p.full_name,
-          paperTitle: p.paper_title,
-          verificationCode: p.verification_code,
-        });
-
         const pdfFilename = `conf-${p.verification_code}.pdf`;
-        const { error: uploadError } = await supabase.storage
-          .from("certificates")
-          .upload(pdfFilename, pdfBytes, {
-            contentType: "application/pdf",
-            upsert: true,
-          });
-
-        if (uploadError) throw uploadError;
-
         const pdfUrl = `/api/conference/pdf/${pdfFilename}`;
         await supabase.from("conference_participants").update({ pdf_url: pdfUrl }).eq("id", p.id);
 
@@ -636,19 +658,18 @@ router.get("/conference/download/:token", async (req, res): Promise<void> => {
       return;
     }
 
-    // Regenerate on the fly if missing
+    // Regenerate on the fly dynamically (avoid storing in bucket to prevent storage quota bloat)
     const pdfBytes = await generateConferenceCertificatePdf({
       fullName: p.full_name,
       paperTitle: p.paper_title,
       verificationCode: p.verification_code,
     });
 
-    await supabase.storage.from("certificates").upload(pdfFilename, pdfBytes, { contentType: "application/pdf", upsert: true });
-
     const safeName = p.full_name.replace(/[^a-zA-Z0-9\s]/g, "").replace(/\s+/g, "_");
     res.setHeader("Content-Type", "application/pdf");
     res.setHeader("Content-Disposition", `attachment; filename="SPSP_Conference_Certificate_${safeName}.pdf"`);
     res.setHeader("Content-Length", pdfBytes.length);
+    res.setHeader("Cache-Control", "public, max-age=86400");
     res.send(Buffer.from(pdfBytes));
   } catch (err: any) {
     logger.error({ err }, "Error serving conference certificate download");
@@ -684,10 +705,10 @@ router.get("/conference/download-info/:token", async (req, res): Promise<void> =
 });
 
 // ── GET /conference/verify/*code — Public verification ───────────────────────
-router.get(["/conference/verify/*code", "/conference/verify"], async (req, res): Promise<void> => {
+router.get(["/conference/verify/*code", "/conference/verify/:code?", "/conference/verify"], async (req, res): Promise<void> => {
   try {
-    const rawCode = req.params.code || req.query.code || req.query.q || "";
-    const joined = Array.isArray(rawCode) ? rawCode.join("/") : String(rawCode);
+    const rawParam = (req.params as any).code || (req.params as any)["0"] || req.query.code || req.query.q || "";
+    const joined = Array.isArray(rawParam) ? rawParam.join("/") : String(rawParam);
     const code = decodeURIComponent(joined).trim();
 
     if (!code) {
@@ -722,33 +743,162 @@ router.get(["/conference/verify/*code", "/conference/verify"], async (req, res):
   }
 });
 
-// ── GET /conference/pdf/:filename — Serve stored conference PDF ──────────────
+// ── GET /conference/pdf/:filename — Dynamic on-the-fly or cached PDF serving ─
 router.get("/conference/pdf/:filename", async (req, res): Promise<void> => {
   const filename = req.params.filename as string;
   if (!filename || !/^conf-[\w-]+\.pdf$/.test(filename)) {
-    res.status(400).json({ error: "Invalid filename" });
+    res.status(400).json({ error: "Invalid filename format" });
     return;
   }
 
   try {
-    const { data: fileBlob, error } = await supabase.storage
+    // 1. If cached in storage, serve directly
+    const { data: fileBlob, error: storageErr } = await supabase.storage
       .from("certificates")
       .download(filename);
 
-    if (error || !fileBlob) {
-      res.status(404).json({ error: "PDF not found in storage" });
+    if (!storageErr && fileBlob) {
+      const buffer = Buffer.from(await fileBlob.arrayBuffer());
+      res.setHeader("Content-Type", "application/pdf");
+      res.setHeader("Content-Disposition", `inline; filename="${filename}"`);
+      res.setHeader("Content-Length", buffer.length);
+      res.setHeader("Cache-Control", "public, max-age=86400");
+      res.send(buffer);
       return;
     }
 
-    const buffer = Buffer.from(await fileBlob.arrayBuffer());
+    // 2. Generate on the fly dynamically (zero storage quota impact)
+    const verificationCode = filename.replace(/^conf-/, "").replace(/\.pdf$/, "");
+    const { data: rows, error: dbErr } = await supabase
+      .from("conference_participants")
+      .select("*")
+      .eq("verification_code", verificationCode);
+
+    if (dbErr || !rows || rows.length === 0) {
+      res.status(404).json({ error: "Certificate record not found" });
+      return;
+    }
+
+    const p = rows[0];
+    const pdfBytes = await generateConferenceCertificatePdf({
+      fullName: p.full_name,
+      paperTitle: p.paper_title,
+      verificationCode: p.verification_code,
+    });
+
+    const safeName = p.full_name.replace(/[^a-zA-Z0-9\s]/g, "").replace(/\s+/g, "_");
     res.setHeader("Content-Type", "application/pdf");
-    res.setHeader("Content-Disposition", `inline; filename="${filename}"`);
-    res.setHeader("Content-Length", buffer.length);
-    res.send(buffer);
+    res.setHeader("Content-Disposition", `inline; filename="SPSP_Conference_Certificate_${safeName}.pdf"`);
+    res.setHeader("Content-Length", pdfBytes.length);
+    res.setHeader("Cache-Control", "public, max-age=86400");
+    res.send(Buffer.from(pdfBytes));
   } catch (err: any) {
     logger.error({ err, filename }, "Error serving conference PDF");
     res.status(500).json({ error: err.message || "Failed to serve PDF" });
   }
 });
 
+// ── GET /conference/duplicates — Audit database duplicates in conference participants ─
+router.get("/conference/duplicates", requireAuth, async (_req, res): Promise<void> => {
+  try {
+    const { data: rows, error } = await supabase
+      .from("conference_participants")
+      .select("id, full_name, email, paper_title, verification_code, status, email_sent, created_at")
+      .eq("status", "active")
+      .order("created_at", { ascending: false });
+
+    if (error) throw error;
+
+    const map = new Map<string, any[]>();
+    for (const r of rows || []) {
+      const normName = normalizeConfName(r.full_name);
+      const normPaper = normalizeConfPaper(r.paper_title);
+      if (!normName || !normPaper) continue;
+      const dupKey = `${normName} || ${normPaper}`;
+      const group = map.get(dupKey) || [];
+      group.push(r);
+      map.set(dupKey, group);
+    }
+
+    const duplicateGroups: Array<{
+      key: string;
+      fullName: string;
+      count: number;
+      records: any[];
+    }> = [];
+
+    for (const [key, records] of map.entries()) {
+      if (records.length > 1) {
+        duplicateGroups.push({
+          key,
+          fullName: records[0].full_name,
+          count: records.length,
+          records,
+        });
+      }
+    }
+
+    // Sort by count descending
+    duplicateGroups.sort((a, b) => b.count - a.count);
+
+    res.json({
+      totalDuplicateGroups: duplicateGroups.length,
+      totalRedundantRecords: duplicateGroups.reduce((acc, g) => acc + (g.count - 1), 0),
+      groups: duplicateGroups,
+    });
+  } catch (err: any) {
+    logger.error({ err }, "Error finding conference duplicates");
+    res.status(500).json({ error: err.message || "Failed to find duplicates" });
+  }
+});
+
+// ── POST /conference/resolve-duplicates — Merge or deduplicate conference participant records ─
+router.post("/conference/resolve-duplicates", requireAuth, async (req, res): Promise<void> => {
+  try {
+    const { primaryId, duplicateIds, action = "revoke" } = req.body;
+    if (!primaryId || !Array.isArray(duplicateIds) || duplicateIds.length === 0) {
+      res.status(400).json({ error: "primaryId and duplicateIds array are required" });
+      return;
+    }
+
+    if (action === "delete") {
+      const { data: toRemove } = await supabase
+        .from("conference_participants")
+        .select("verification_code")
+        .in("id", duplicateIds);
+
+      const { error: delErr } = await supabase
+        .from("conference_participants")
+        .delete()
+        .in("id", duplicateIds);
+      if (delErr) throw delErr;
+
+      const pdfNames = (toRemove || [])
+        .map((r) => r.verification_code && `conf-${r.verification_code}.pdf`)
+        .filter(Boolean) as string[];
+      if (pdfNames.length > 0) {
+        await supabase.storage.from("certificates").remove(pdfNames);
+      }
+    } else {
+      // Mark as inactive / revoked
+      const { error: updateErr } = await supabase
+        .from("conference_participants")
+        .update({ status: "revoked" })
+        .in("id", duplicateIds);
+      if (updateErr) throw updateErr;
+    }
+
+    res.json({
+      success: true,
+      message: `Successfully resolved ${duplicateIds.length} duplicate participant records.`,
+      primaryId,
+      resolvedIds: duplicateIds,
+    });
+  } catch (err: any) {
+    logger.error({ err }, "Error resolving conference duplicates");
+    res.status(500).json({ error: err.message || "Failed to resolve duplicates" });
+  }
+});
+
 export default router;
+

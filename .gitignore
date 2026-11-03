@@ -20,6 +20,7 @@ _temp_sharp/
 # ── OS Files ──────────────────────────────────────────────────────────────────
 .DS_Store
 Thumbs.db
+.vscode/
 
 # ── Local Data & Scratch ──────────────────────────────────────────
 artifacts/api-server/data/
@@ -28,3 +29,6 @@ scratch/
 *.png
 *.pdf
 *.orig
+
+.vercel
+.env*
