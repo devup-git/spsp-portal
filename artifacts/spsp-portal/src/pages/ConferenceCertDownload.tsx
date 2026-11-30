@@ -148,7 +148,7 @@ export default function ConferenceCertDownload() {
 
                 {/* Conference Info */}
                 <div className="bg-white/5 rounded-lg p-4 border border-white/5">
-                  <div className="grid grid-cols-2 gap-3 text-xs">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                     <div>
                       <span className="text-white/40">Conference</span>
                       <p className="text-white/80 font-medium mt-0.5">20th SPSP Conference</p>

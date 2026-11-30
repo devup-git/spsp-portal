@@ -9,6 +9,7 @@ interface TablePaginationProps {
   onPageChange: (newPage: number) => void;
   onPageSizeChange?: (newPageSize: number) => void;
   pageSizeOptions?: number[];
+  variant?: "light" | "dark";
   className?: string;
 }
 
@@ -19,11 +20,13 @@ export function TablePagination({
   onPageChange,
   onPageSizeChange,
   pageSizeOptions = [25, 50, 100, 250],
+  variant = "light",
   className = "",
 }: TablePaginationProps) {
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const startItem = total === 0 ? 0 : (page - 1) * pageSize + 1;
   const endItem = Math.min(page * pageSize, total);
+  const isDark = variant === "dark";
 
   // Generate visible page numbers
   const getPageNumbers = () => {
@@ -49,28 +52,56 @@ export function TablePagination({
 
   return (
     <div
-      className={`flex flex-col sm:flex-row items-center justify-between gap-4 py-3 px-4 bg-slate-900/60 border-t border-white/5 rounded-b-xl text-xs text-slate-400 ${className}`}
+      className={`flex flex-col sm:flex-row items-center justify-between gap-4 py-3 px-4 border-t rounded-b-xl text-xs ${
+        isDark
+          ? "bg-slate-900/60 border-white/5 text-slate-400"
+          : "bg-slate-50/80 border-border text-muted-foreground"
+      } ${className}`}
     >
       {/* Range Info */}
       <div className="flex items-center gap-3 w-full sm:w-auto justify-between sm:justify-start">
         <span>
-          Showing <strong className="text-white font-semibold">{startItem}</strong> to{" "}
-          <strong className="text-white font-semibold">{endItem}</strong> of{" "}
-          <strong className="text-amber-400 font-semibold">{total.toLocaleString()}</strong> records
+          Showing{" "}
+          <strong className={isDark ? "text-white font-semibold" : "text-foreground font-semibold"}>
+            {startItem}
+          </strong>{" "}
+          to{" "}
+          <strong className={isDark ? "text-white font-semibold" : "text-foreground font-semibold"}>
+            {endItem}
+          </strong>{" "}
+          of{" "}
+          <strong className={isDark ? "text-amber-400 font-semibold" : "text-primary font-bold"}>
+            {total.toLocaleString()}
+          </strong>{" "}
+          records
         </span>
 
         {/* Page Size Selector */}
         {onPageSizeChange && (
           <div className="flex items-center gap-1.5 ml-2">
-            <span className="hidden md:inline text-slate-500">Rows:</span>
+            <span className={`hidden md:inline ${isDark ? "text-slate-500" : "text-muted-foreground"}`}>
+              Rows:
+            </span>
             <Select
               value={String(pageSize)}
               onValueChange={(val) => onPageSizeChange(parseInt(val, 10))}
             >
-              <SelectTrigger className="h-7 w-[68px] bg-black/40 border-white/10 text-white text-xs">
+              <SelectTrigger
+                className={
+                  isDark
+                    ? "h-7 w-[68px] bg-black/40 border-white/10 text-white text-xs"
+                    : "h-7 w-[68px] bg-white border-border text-foreground text-xs"
+                }
+              >
                 <SelectValue placeholder={String(pageSize)} />
               </SelectTrigger>
-              <SelectContent className="bg-slate-900 border-white/10 text-white text-xs">
+              <SelectContent
+                className={
+                  isDark
+                    ? "bg-slate-900 border-white/10 text-white text-xs"
+                    : "text-xs"
+                }
+              >
                 {pageSizeOptions.map((opt) => (
                   <SelectItem key={opt} value={String(opt)}>
                     {opt}
@@ -89,7 +120,11 @@ export function TablePagination({
           size="sm"
           onClick={() => onPageChange(1)}
           disabled={page <= 1}
-          className="h-8 w-8 p-0 border-white/10 text-slate-300 hover:text-white hover:bg-white/10 disabled:opacity-30"
+          className={`h-8 w-8 p-0 disabled:opacity-30 ${
+            isDark
+              ? "border-white/10 text-slate-300 hover:text-white hover:bg-white/10"
+              : "border-border text-foreground hover:bg-slate-100"
+          }`}
           title="First Page"
         >
           <ChevronsLeft className="h-4 w-4" />
@@ -99,7 +134,11 @@ export function TablePagination({
           size="sm"
           onClick={() => onPageChange(page - 1)}
           disabled={page <= 1}
-          className="h-8 w-8 p-0 border-white/10 text-slate-300 hover:text-white hover:bg-white/10 disabled:opacity-30"
+          className={`h-8 w-8 p-0 disabled:opacity-30 ${
+            isDark
+              ? "border-white/10 text-slate-300 hover:text-white hover:bg-white/10"
+              : "border-border text-foreground hover:bg-slate-100"
+          }`}
           title="Previous Page"
         >
           <ChevronLeft className="h-4 w-4" />
@@ -116,14 +155,18 @@ export function TablePagination({
                 onClick={() => onPageChange(p)}
                 className={`h-8 min-w-[32px] px-2 text-xs font-medium ${
                   p === page
-                    ? "bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold"
-                    : "border-white/10 text-slate-300 hover:text-white hover:bg-white/10"
+                    ? isDark
+                      ? "bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold"
+                      : "bg-primary hover:bg-primary/90 text-primary-foreground font-bold"
+                    : isDark
+                    ? "border-white/10 text-slate-300 hover:text-white hover:bg-white/10"
+                    : "border-border text-foreground hover:bg-slate-100"
                 }`}
               >
                 {p}
               </Button>
             ) : (
-              <span key={idx} className="px-1 text-slate-600">
+              <span key={idx} className={isDark ? "px-1 text-slate-600" : "px-1 text-muted-foreground"}>
                 {p}
               </span>
             )
@@ -135,7 +178,11 @@ export function TablePagination({
           size="sm"
           onClick={() => onPageChange(page + 1)}
           disabled={page >= totalPages}
-          className="h-8 w-8 p-0 border-white/10 text-slate-300 hover:text-white hover:bg-white/10 disabled:opacity-30"
+          className={`h-8 w-8 p-0 disabled:opacity-30 ${
+            isDark
+              ? "border-white/10 text-slate-300 hover:text-white hover:bg-white/10"
+              : "border-border text-foreground hover:bg-slate-100"
+          }`}
           title="Next Page"
         >
           <ChevronRight className="h-4 w-4" />
@@ -145,7 +192,11 @@ export function TablePagination({
           size="sm"
           onClick={() => onPageChange(totalPages)}
           disabled={page >= totalPages}
-          className="h-8 w-8 p-0 border-white/10 text-slate-300 hover:text-white hover:bg-white/10 disabled:opacity-30"
+          className={`h-8 w-8 p-0 disabled:opacity-30 ${
+            isDark
+              ? "border-white/10 text-slate-300 hover:text-white hover:bg-white/10"
+              : "border-border text-foreground hover:bg-slate-100"
+          }`}
           title="Last Page"
         >
           <ChevronsRight className="h-4 w-4" />

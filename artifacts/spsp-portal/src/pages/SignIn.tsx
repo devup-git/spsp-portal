@@ -10,7 +10,7 @@ import { Lock, Mail, AlertCircle } from "lucide-react";
 export default function SignIn() {
   const [, setLocation] = useLocation();
   const { toast } = useToast();
-  const [email, setEmail] = useState("admin@spsp.org.ng");
+  const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);

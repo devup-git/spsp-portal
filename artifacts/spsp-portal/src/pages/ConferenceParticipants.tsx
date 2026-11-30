@@ -12,6 +12,16 @@ import {
   DialogDescription,
   DialogFooter,
 } from "@/components/ui/dialog";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
 import { Link } from "wouter";
@@ -103,6 +113,7 @@ export default function ConferenceParticipants() {
   const [loading, setLoading] = useState(true);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [actionLoading, setActionLoading] = useState<string | null>(null);
+  const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
 
   // Duplicate Audit State
   const [duplicateAudit, setDuplicateAudit] = useState<{
@@ -303,8 +314,14 @@ export default function ConferenceParticipants() {
     setActionLoading(null);
   };
 
-  const handleDelete = async (id: string) => {
-    if (!confirm("Are you sure you want to delete this participant record?")) return;
+  const handleDelete = (id: string) => {
+    setDeleteTargetId(id);
+  };
+
+  const executeDeleteParticipant = async () => {
+    if (!deleteTargetId) return;
+    const id = deleteTargetId;
+    setDeleteTargetId(null);
     setActionLoading(id);
     try {
       const res = await apiFetch(`${API_BASE}/conference/participants/${id}`, {
@@ -523,12 +540,12 @@ export default function ConferenceParticipants() {
             </Button>
           </form>
 
-          <div className="flex items-center gap-2 flex-wrap">
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 sm:flex-wrap w-full lg:w-auto">
             <Select
               value={filters.emailStatus || "all"}
               onValueChange={val => setFilter("emailStatus", val)}
             >
-              <SelectTrigger className="w-[140px] text-xs h-9 bg-white">
+              <SelectTrigger className="w-full sm:w-[140px] text-xs h-9 bg-white">
                 <SelectValue placeholder="Email Status" />
               </SelectTrigger>
               <SelectContent>
@@ -1052,6 +1069,27 @@ export default function ConferenceParticipants() {
             </DialogContent>
           </Dialog>
         )}
+
+        {/* Delete Participant Confirmation AlertDialog */}
+        <AlertDialog open={Boolean(deleteTargetId)} onOpenChange={(open) => !open && setDeleteTargetId(null)}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Delete Participant Record?</AlertDialogTitle>
+              <AlertDialogDescription>
+                Are you sure you want to delete this conference participant record? This action cannot be undone.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Cancel</AlertDialogCancel>
+              <AlertDialogAction
+                onClick={executeDeleteParticipant}
+                className="bg-red-600 hover:bg-red-700 text-white"
+              >
+                Delete Participant
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
       </div>
     </AdminLayout>
   );

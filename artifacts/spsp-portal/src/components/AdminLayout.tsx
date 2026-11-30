@@ -7,19 +7,20 @@ import { Button } from "@/components/ui/button";
 import { Menu, LogOut, Globe } from "lucide-react";
 
 export function AdminLayout({ children }: { children: ReactNode }) {
-  const { isLoaded, userId } = useAuth();
+  const { isLoaded, userId, isAdmin, isAdminLoaded } = useAuth();
   const { user } = useUser();
   const { signOut } = useClerk();
   const [open, setOpen] = useState(false);
 
   const basePath = import.meta.env.BASE_URL.replace(/\/$/, "");
 
-  if (!isLoaded) return <div className="min-h-screen flex items-center justify-center"><div className="animate-spin h-8 w-8 border-4 border-primary border-t-transparent rounded-full" /></div>;
+  if (!isLoaded || (userId && !isAdminLoaded)) {
+    return <div className="min-h-screen flex items-center justify-center"><div className="animate-spin h-8 w-8 border-4 border-primary border-t-transparent rounded-full" /></div>;
+  }
 
   if (!userId) return <Redirect to="/sign-in" />;
 
-  const userEmail = (user?.email || user?.primaryEmailAddress?.emailAddress || "").toLowerCase().trim();
-  if (userEmail !== "rextofiz@gmail.com") {
+  if (!isAdmin) {
     return <Redirect to="/conference/register" />;
   }
 
@@ -27,11 +28,11 @@ export function AdminLayout({ children }: { children: ReactNode }) {
     <div className="flex min-h-screen bg-background text-foreground">
       <Sidebar />
       <div className="flex-1 flex flex-col min-w-0 h-screen overflow-y-auto">
-        <header className="h-16 border-b border-border bg-white flex items-center justify-between px-6 shrink-0 lg:hidden">
-          <div className="flex items-center gap-3">
+        <header className="h-16 border-b border-border bg-white flex items-center justify-between gap-3 px-4 sm:px-6 shrink-0 lg:hidden sticky top-0 z-30">
+          <div className="flex items-center gap-2.5 min-w-0">
             <Sheet open={open} onOpenChange={setOpen}>
               <SheetTrigger asChild>
-                <Button variant="ghost" size="icon" className="h-9 w-9">
+                <Button variant="ghost" size="icon" className="h-11 w-11 shrink-0" aria-label="Open navigation menu">
                   <Menu className="h-5 w-5 text-foreground" />
                 </Button>
               </SheetTrigger>
@@ -61,7 +62,7 @@ export function AdminLayout({ children }: { children: ReactNode }) {
                   <Link
                     href="/"
                     onClick={() => setOpen(false)}
-                    className="flex items-center gap-3 px-3 py-2 w-full rounded-md text-sm font-medium text-primary-foreground/80 hover:bg-primary-foreground/5 hover:text-primary-foreground transition-colors text-left"
+                    className="flex items-center gap-3 px-3 py-2.5 min-h-[44px] w-full rounded-md text-sm font-medium text-primary-foreground/80 hover:bg-primary-foreground/5 hover:text-primary-foreground transition-colors text-left"
                   >
                     <Globe className="h-4 w-4" />
                     View Public Site
@@ -71,7 +72,7 @@ export function AdminLayout({ children }: { children: ReactNode }) {
                       setOpen(false);
                       signOut({ redirectUrl: basePath || "/" });
                     }}
-                    className="flex items-center gap-3 px-3 py-2 w-full rounded-md text-sm font-medium text-primary-foreground/80 hover:bg-primary-foreground/5 hover:text-primary-foreground transition-colors text-left"
+                    className="flex items-center gap-3 px-3 py-2.5 min-h-[44px] w-full rounded-md text-sm font-medium text-primary-foreground/80 hover:bg-primary-foreground/5 hover:text-primary-foreground transition-colors text-left"
                   >
                     <LogOut className="h-4 w-4" />
                     Sign Out
@@ -79,11 +80,11 @@ export function AdminLayout({ children }: { children: ReactNode }) {
                 </div>
               </SheetContent>
             </Sheet>
-            <div className="font-bold text-primary text-lg">SPSP Admin</div>
+            <div className="font-bold text-primary text-base sm:text-lg truncate">SPSP Admin</div>
           </div>
-          <div className="text-sm font-medium text-muted-foreground">{user?.fullName}</div>
+          <div className="text-xs sm:text-sm font-medium text-muted-foreground truncate max-w-[140px] sm:max-w-[220px]">{user?.fullName}</div>
         </header>
-        <main className="flex-1 p-6 md:p-8 max-w-7xl mx-auto w-full relative">
+        <main className="flex-1 p-4 sm:p-6 md:p-8 max-w-7xl mx-auto w-full min-w-0 relative">
           {/* Subtle Watermark */}
           <div 
             className="absolute inset-0 pointer-events-none opacity-[0.02] bg-no-repeat bg-center bg-contain max-w-3xl mx-auto my-24"

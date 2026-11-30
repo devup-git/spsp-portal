@@ -176,6 +176,25 @@ export function generateVerificationUrl(verificationCode: string): string {
   return `${baseUrl}/verify/${verificationCode}`;
 }
 
+/** Compute cohort string from an issue date. E.g. "September 2026 National Induction" */
+export function computeCohort(issueDate: string | null | undefined): string {
+  const monthNames = [
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+  ];
+  try {
+    const d = issueDate ? new Date(issueDate) : new Date();
+    if (isNaN(d.getTime())) {
+      const now = new Date();
+      return `${monthNames[now.getUTCMonth()]} ${now.getUTCFullYear()} National Induction`;
+    }
+    return `${monthNames[d.getUTCMonth()]} ${d.getUTCFullYear()} National Induction`;
+  } catch {
+    const now = new Date();
+    return `${monthNames[now.getUTCMonth()]} ${now.getUTCFullYear()} National Induction`;
+  }
+}
+
 // ── Cached template bytes map ──────────────────────────────────────────────────
 const _templateCache = new Map<string, Buffer>();
 

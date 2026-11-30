@@ -55,8 +55,10 @@ Tracks all physical certificate courier orders across the 36 States and FCT Abuj
   - `delivery_address`, `city`, `state`, `phone`, `delivery_notes`: Destination and contact
   - `fee`: Order fee in NGN (default: `50000`)
   - `payment_status`: `pending_verification` | `paid` (public orders default to `pending_verification` to ensure payment confirmation before dispatch)
-  - `dispatchStatus`: `pending` | `processing` | `dispatched` | `delivered`
+  - `dispatch_status`: `pending` | `processing` | `dispatched` | `delivered`
+  - `receipt_url`: Payment receipt path (Migration 005)
   - `courier_name`, `tracking_number`: Courier tracking details
+  - `fulfilled_at`: Fulfillment archive timestamp set when `delivered` (Migration 005)
   - `created_at`, `updated_at`: Timestamps
 
 ### 3. `member_photos`
@@ -67,14 +69,29 @@ Stores headshot photo mappings for established members and inductees.
   - `photo_url`: Direct image URL or CDN link
   - `created_at`: Timestamp
 
-### 4. Atomic Serial Number Function (`next_certificate_serial`)
+### 4. `membership_applications` (Migration 005)
+Stores prospective member applications submitted via `/join` with mandatory payment evidence before pre-induction training and next-batch induction.
+- **Columns**:
+  - `id`: UUID primary key
+  - `full_name`, `email`, `phone`: Applicant contact details
+  - `membership_category`: `Student Member` | `Associate Member` | `Full Member`
+  - `organization`, `qualification_summary`, `city`, `state`: Applicant background
+  - `payment_reference`, `payment_date`, `amount_paid`: Payment metadata (tier fee in NGN)
+  - `payment_evidence_path`: Private Supabase Storage path under `certificates/application-receipts/`
+  - `confirmation_email_sent`, `confirmation_email_sent_at`: Automated interest acknowledgment tracking
+  - `training_notified`, `training_notified_at`, `training_batch`: Training & induction batch dispatch tracking
+  - `status`: `pending` | `payment_verified` | `training_scheduled` | `inducted` | `declined`
+  - `admin_notes`, `inductee_submission_id`, `created_at`, `updated_at`
+
+### 5. Atomic Serial Number Functions (`next_certificate_serial`, `next_conference_serial`)
 ```sql
 SELECT next_certificate_serial('FM', 2026);
+SELECT next_conference_serial('SPSP-CONF-');
 ```
-Uses a PostgreSQL transaction advisory lock (`pg_advisory_xact_lock`) scoped to the specific category code and year. This completely eliminates race conditions where concurrent requests could issue duplicate serial numbers.
+Uses PostgreSQL transaction advisory locks (`pg_advisory_xact_lock`) scoped to the category/year or conference prefix to eliminate concurrent serial collisions.
 
-### 5. Security & RLS
-All tables have Row Level Security enabled. Policies allow full access to the backend `service_role` key while preventing public direct manipulation.
+### 6. Security & RLS
+All tables have Row Level Security enabled. Public writes to `membership_applications` go through the Express API (`POST /api/membership-applications`) so payment evidence validation and storage upload occur before row creation; direct table access is restricted to `service_role`.
 
 ---
 

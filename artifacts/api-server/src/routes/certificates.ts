@@ -18,36 +18,23 @@ import {
   generateCertificatePdf,
   generateMembershipNumber,
   transformGoogleDriveUrl,
+  computeCohort,
 } from "../lib/certGen";
 import { logger } from "../lib/logger";
 import { sendCertificateEmail, sendHardcopyNotificationEmail } from "../lib/email";
+import { runWithConcurrency } from "../lib/asyncBatch";
 import {
   pdfDownloadRateLimiter,
   writeRateLimiter,
   bulkEmailRateLimiter,
   bulkCertificateRateLimiter,
 } from "../middlewares/rateLimit";
-import { requireAuth } from "../middlewares/auth";
+import { requireAdmin } from "../middlewares/auth";
 import { getPhotoStore, savePhotoMapping } from "../lib/dataStore";
 import { getNextSerial, getNextSerialBatch, getCurrentMaxSerial } from "../lib/serial";
 import { processAndStorePhoto } from "../lib/photoStorage";
+import { fetchAllRows, buildSafeIlikePattern } from "../lib/supabaseQuery";
 import { randomUUID } from "crypto";
-
-/** Compute cohort string from an issue date. E.g. "September 2026 National Induction" */
-function computeCohort(issueDate: string | null | undefined): string {
-  const MONTH_NAMES = ["January","February","March","April","May","June","July","August","September","October","November","December"];
-  try {
-    const d = issueDate ? new Date(issueDate) : new Date();
-    if (isNaN(d.getTime())) {
-      const now = new Date();
-      return `${MONTH_NAMES[now.getMonth()]} ${now.getFullYear()} National Induction`;
-    }
-    return `${MONTH_NAMES[d.getMonth()]} ${d.getFullYear()} National Induction`;
-  } catch {
-    const now = new Date();
-    return `${MONTH_NAMES[now.getMonth()]} ${now.getFullYear()} National Induction`;
-  }
-}
 
 const router: IRouter = Router();
 
@@ -136,7 +123,7 @@ function mapCertToDbRow(data: any) {
 
 
 // ── POST /certificates/bulk ──────────────────────────────────────────────────
-router.post("/certificates/bulk", requireAuth, bulkCertificateRateLimiter, async (req, res): Promise<void> => {
+router.post("/certificates/bulk", requireAdmin, bulkCertificateRateLimiter, async (req, res): Promise<void> => {
   const parsed = BulkCreateCertificatesBody.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.message });
@@ -152,6 +139,11 @@ router.post("/certificates/bulk", requireAuth, bulkCertificateRateLimiter, async
   const isRecertification = (req.body as any).mode === "recertification" || (req.body as any).isRecertification === true;
   const results: any[] = [];
   const errors: any[] = [];
+  const emailTasks: Array<{
+    resultIndex: number;
+    certId: string;
+    emailParams: Parameters<typeof sendCertificateEmail>[0];
+  }> = [];
   let succeeded = 0;
   let failed = 0;
   const seenInBatch = new Set<string>();
@@ -324,27 +316,26 @@ router.post("/certificates/bulk", requireAuth, bulkCertificateRateLimiter, async
           if (dbRow.id) cachedPhotoStore[dbRow.id] = photoUrl;
           savePhotoMapping(verificationCode, photoUrl);
         }
+        const resultIndex = results.length;
         results.push(mapDbRowToCert(dbRow));
         succeeded++;
 
-        // Send differentiated email in background (skip if already sent unless forced)
-        if (record.email && !dbRow.email_sent) {
-          sendCertificateEmail({
-            fullName: record.fullName,
-            email: record.email,
-            membershipNumber,
-            membershipCategory: record.membershipCategory,
-            issueDate,
-            admissionDate: record.admissionDate ?? null,
-            pdfBytes,
-            verificationUrl,
-            isRecertification: isRecertification && !!existingCertId,
-          }).then(sent => {
-            if (sent && dbRow.id) {
-              supabase.from("certificates").update({ email_sent: true, email_sent_at: new Date().toISOString() }).eq("id", dbRow.id).then();
-            }
-          }).catch(err => {
-            logger.error({ err, email: record.email }, "Background bulk certificate email failed");
+        // Queue differentiated email to await cleanly with bounded concurrency before response
+        if (record.email && !dbRow.email_sent && dbRow.id) {
+          emailTasks.push({
+            resultIndex,
+            certId: dbRow.id,
+            emailParams: {
+              fullName: record.fullName,
+              email: record.email,
+              membershipNumber,
+              membershipCategory: record.membershipCategory,
+              issueDate,
+              admissionDate: record.admissionDate ?? null,
+              pdfBytes,
+              verificationUrl,
+              isRecertification: isRecertification && !!existingCertId,
+            },
           });
         }
       } else {
@@ -357,11 +348,36 @@ router.post("/certificates/bulk", requireAuth, bulkCertificateRateLimiter, async
     }
   }
 
+  if (emailTasks.length > 0) {
+    await runWithConcurrency(emailTasks, 5, async (task) => {
+      try {
+        const sent = await sendCertificateEmail(task.emailParams);
+        if (sent) {
+          const sentAt = new Date().toISOString();
+          await supabase
+            .from("certificates")
+            .update({ email_sent: true, email_sent_at: sentAt })
+            .eq("id", task.certId);
+          if (results[task.resultIndex]) {
+            results[task.resultIndex].emailSent = true;
+            results[task.resultIndex].emailSentAt = sentAt;
+          }
+        }
+      } catch (err) {
+        logger.error({ err, email: task.emailParams.email }, "Bulk certificate email failed");
+      }
+    });
+  }
+
+  if (succeeded > 0) {
+    invalidateStatsCache();
+  }
+
   res.status(201).json({ succeeded, failed, total: records.length, certificates: results, errors });
 });
 
 // ── GET /certificates ────────────────────────────────────────────────────────
-router.get("/certificates", requireAuth, async (req, res): Promise<void> => {
+router.get("/certificates", requireAdmin, async (req, res): Promise<void> => {
   const params = ListCertificatesQueryParams.safeParse(req.query);
   if (!params.success) {
     res.status(400).json({ error: params.error.message });
@@ -375,8 +391,8 @@ router.get("/certificates", requireAuth, async (req, res): Promise<void> => {
     let query = supabase.from("certificates").select("*", { count: "exact" });
     
     if (search) {
-      const cleanSearch = `%${search}%`;
-      query = query.or(`full_name.ilike.${cleanSearch},membership_number.ilike.${cleanSearch},verification_code.ilike.${cleanSearch}`);
+      const pattern = buildSafeIlikePattern(search);
+      query = query.or(`full_name.ilike.${pattern},membership_number.ilike.${pattern},verification_code.ilike.${pattern}`);
     }
     
     if (status) {
@@ -427,7 +443,7 @@ router.get("/certificates", requireAuth, async (req, res): Promise<void> => {
 });
 
 // ── POST /certificates ───────────────────────────────────────────────────────
-router.post("/certificates", requireAuth, writeRateLimiter, async (req, res): Promise<void> => {
+router.post("/certificates", requireAdmin, writeRateLimiter, async (req, res): Promise<void> => {
   const parsed = CreateCertificateBody.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.message });
@@ -541,26 +557,31 @@ router.post("/certificates", requireAuth, writeRateLimiter, async (req, res): Pr
         savePhotoMapping(verificationCode, photoUrl);
       }
 
-      // Send differentiated priority email
+      // Send differentiated priority email synchronously so serverless execution completes delivery
       if (data.email && pdfBytes) {
-        sendCertificateEmail({
-          fullName: data.fullName,
-          email: data.email,
-          membershipNumber,
-          membershipCategory: data.membershipCategory,
-          issueDate,
-          admissionDate: data.admissionDate ?? null,
-          pdfBytes,
-          verificationUrl,
-        }).then(async (sent) => {
+        try {
+          const sent = await sendCertificateEmail({
+            fullName: data.fullName,
+            email: data.email,
+            membershipNumber,
+            membershipCategory: data.membershipCategory,
+            issueDate,
+            admissionDate: data.admissionDate ?? null,
+            pdfBytes,
+            verificationUrl,
+          });
           if (sent && dbRow.id) {
-            await supabase.from("certificates").update({ email_sent: true, email_sent_at: new Date().toISOString() }).eq("id", dbRow.id);
+            const sentAt = new Date().toISOString();
+            await supabase.from("certificates").update({ email_sent: true, email_sent_at: sentAt }).eq("id", dbRow.id);
+            dbRow.email_sent = true;
+            dbRow.email_sent_at = sentAt;
           }
-        }).catch(err => {
-          logger.error({ err, email: data.email }, "Background certificate email failed");
-        });
+        } catch (err) {
+          logger.error({ err, email: data.email }, "Certificate email delivery failed during creation");
+        }
       }
-      
+
+      invalidateStatsCache();
       res.status(201).json(mapDbRowToCert(dbRow));
     } else {
       res.status(500).json({ error: "Failed to save certificate record" });
@@ -572,7 +593,7 @@ router.post("/certificates", requireAuth, writeRateLimiter, async (req, res): Pr
 });
 
 // ── POST /certificates/bulk-revoke ───────────────────────────────────────────
-router.post("/certificates/bulk-revoke", requireAuth, async (req, res): Promise<void> => {
+router.post("/certificates/bulk-revoke", requireAdmin, async (req, res): Promise<void> => {
   const parsed = BulkRevokeCertificatesBody.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.message });
@@ -615,6 +636,8 @@ router.post("/certificates/bulk-revoke", requireAuth, async (req, res): Promise<
     }
   }
 
+  if (succeededCount > 0) invalidateStatsCache();
+
   res.json({
     success: true,
     succeededCount,
@@ -624,7 +647,7 @@ router.post("/certificates/bulk-revoke", requireAuth, async (req, res): Promise<
 });
 
 // ── POST /certificates/bulk-delete ───────────────────────────────────────────
-router.post("/certificates/bulk-delete", requireAuth, async (req, res): Promise<void> => {
+router.post("/certificates/bulk-delete", requireAdmin, async (req, res): Promise<void> => {
   const parsed = BulkDeleteCertificatesBody.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.message });
@@ -670,6 +693,8 @@ router.post("/certificates/bulk-delete", requireAuth, async (req, res): Promise<
     }
   }
 
+  if (succeededCount > 0) invalidateStatsCache();
+
   res.json({
     success: true,
     succeededCount,
@@ -679,7 +704,7 @@ router.post("/certificates/bulk-delete", requireAuth, async (req, res): Promise<
 });
 
 // ── POST /certificates/:id/send-email ─────────────────────────────────────────
-router.post("/certificates/:id/send-email", requireAuth, async (req, res): Promise<void> => {
+router.post("/certificates/:id/send-email", requireAdmin, async (req, res): Promise<void> => {
   const params = GetCertificateParams.safeParse(req.params);
   if (!params.success) {
     res.status(400).json({ error: params.error.message });
@@ -769,7 +794,7 @@ router.post("/certificates/:id/send-email", requireAuth, async (req, res): Promi
 });
 
 // ── POST /certificates/bulk-send-emails ───────────────────────────────────────
-router.post("/certificates/bulk-send-emails", requireAuth, bulkEmailRateLimiter, async (req, res): Promise<void> => {
+router.post("/certificates/bulk-send-emails", requireAdmin, bulkEmailRateLimiter, async (req, res): Promise<void> => {
   const { ids } = req.body;
   if (!Array.isArray(ids) || ids.length === 0) {
     res.status(400).json({ error: "ids must be a non-empty array of certificate IDs" });
@@ -866,7 +891,7 @@ export function invalidateStatsCache() {
   statsCache = null;
 }
 
-router.get("/certificates/stats", requireAuth, async (req, res): Promise<void> => {
+router.get("/certificates/stats", requireAdmin, async (req, res): Promise<void> => {
   const now = Date.now();
   if (statsCache && now - statsCache.timestamp < STATS_CACHE_TTL) {
     res.json(statsCache.data);
@@ -874,14 +899,13 @@ router.get("/certificates/stats", requireAuth, async (req, res): Promise<void> =
   }
 
   try {
-    const { data: allCerts, error } = await supabase
-      .from("certificates")
-      .select("id, full_name, membership_number, membership_category, status, issue_date, created_at, cohort")
-      .order("created_at", { ascending: false });
-
-    if (error) throw error;
-
-    const certs = allCerts || [];
+    const certs = await fetchAllRows((from, to) =>
+      supabase
+        .from("certificates")
+        .select("id, full_name, membership_number, membership_category, status, issue_date, created_at, cohort")
+        .order("created_at", { ascending: false })
+        .range(from, to),
+    );
     const total = certs.length;
     const active = certs.filter(c => c.status === "active").length;
     const revoked = certs.filter(c => c.status === "revoked").length;
@@ -940,7 +964,7 @@ router.get("/certificates/stats", requireAuth, async (req, res): Promise<void> =
 
 // ── GET /certificates/max-serial ─────────────────────────────────────────────
 // Used by the frontend auto-allocate to know where numbering should start
-router.get("/certificates/max-serial", requireAuth, async (req, res): Promise<void> => {
+router.get("/certificates/max-serial", requireAdmin, async (req, res): Promise<void> => {
   try {
     const category = req.query.category as string;
     const year = parseInt(req.query.year as string, 10) || new Date().getFullYear();
@@ -960,7 +984,7 @@ router.get("/certificates/max-serial", requireAuth, async (req, res): Promise<vo
 
 // ── POST /certificates/check-duplicates ──────────────────────────────────────
 // Pre-generation check: given a list of {fullName, membershipCategory}, returns which ones already exist in DB
-router.post("/certificates/check-duplicates", requireAuth, async (req, res): Promise<void> => {
+router.post("/certificates/check-duplicates", requireAdmin, async (req, res): Promise<void> => {
   try {
     const { records } = req.body;
     if (!Array.isArray(records) || records.length === 0) {
@@ -1017,19 +1041,20 @@ router.post("/certificates/check-duplicates", requireAuth, async (req, res): Pro
 
 // ── GET /certificates/find-duplicates ────────────────────────────────────────
 // Scans the entire certificates table and returns members who have >1 active certificate
-router.get("/certificates/find-duplicates", requireAuth, async (req, res): Promise<void> => {
+router.get("/certificates/find-duplicates", requireAdmin, async (req, res): Promise<void> => {
   try {
-    const { data: allCerts, error } = await supabase
-      .from("certificates")
-      .select("id, full_name, membership_number, membership_category, status, verification_code, issue_date, created_at, email_sent")
-      .neq("status", "revoked")
-      .order("created_at", { ascending: false });
-
-    if (error) throw error;
+    const allCerts = await fetchAllRows((from, to) =>
+      supabase
+        .from("certificates")
+        .select("id, full_name, membership_number, membership_category, status, verification_code, issue_date, created_at, email_sent")
+        .neq("status", "revoked")
+        .order("created_at", { ascending: false })
+        .range(from, to),
+    );
 
     // Group by normalized full_name
     const groups = new Map<string, any[]>();
-    for (const cert of (allCerts || [])) {
+    for (const cert of allCerts) {
       const key = cert.full_name.trim().toLowerCase().replace(/\s+/g, " ");
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key)!.push(cert);
@@ -1072,7 +1097,7 @@ router.get("/certificates/find-duplicates", requireAuth, async (req, res): Promi
 
 // ── POST /certificates/resolve-duplicates ────────────────────────────────────
 // Takes a list of {keepId, revokeIds[]} and revokes the older duplicates, then re-sends the kept cert with supersedes message
-router.post("/certificates/resolve-duplicates", requireAuth, async (req, res): Promise<void> => {
+router.post("/certificates/resolve-duplicates", requireAdmin, async (req, res): Promise<void> => {
   try {
     const { resolutions } = req.body;
     if (!Array.isArray(resolutions) || resolutions.length === 0) {
@@ -1144,6 +1169,8 @@ router.post("/certificates/resolve-duplicates", requireAuth, async (req, res): P
       }
     }
 
+    if (revokedCount > 0) invalidateStatsCache();
+
     res.json({
       success: true,
       revokedCount,
@@ -1158,17 +1185,18 @@ router.post("/certificates/resolve-duplicates", requireAuth, async (req, res): P
 
 // ── GET /certificates/cohorts ────────────────────────────────────────────────
 // Lists all distinct cohort values with member counts
-router.get("/certificates/cohorts", requireAuth, async (req, res): Promise<void> => {
+router.get("/certificates/cohorts", requireAdmin, async (req, res): Promise<void> => {
   try {
-    const { data: allCerts, error } = await supabase
-      .from("certificates")
-      .select("cohort, status")
-      .neq("status", "revoked");
-
-    if (error) throw error;
+    const allCerts = await fetchAllRows((from, to) =>
+      supabase
+        .from("certificates")
+        .select("cohort, status")
+        .neq("status", "revoked")
+        .range(from, to),
+    );
 
     const cohortMap = new Map<string, { total: number; active: number }>();
-    for (const cert of (allCerts || [])) {
+    for (const cert of allCerts) {
       const cohort = cert.cohort || "Uncategorized";
       if (!cohortMap.has(cohort)) cohortMap.set(cohort, { total: 0, active: 0 });
       const entry = cohortMap.get(cohort)!;
@@ -1188,7 +1216,7 @@ router.get("/certificates/cohorts", requireAuth, async (req, res): Promise<void>
 });
 
 // ── GET /certificates/:id ────────────────────────────────────────────────────
-router.get("/certificates/:id", requireAuth, async (req, res): Promise<void> => {
+router.get("/certificates/:id", requireAdmin, async (req, res): Promise<void> => {
   const params = GetCertificateParams.safeParse(req.params);
   if (!params.success) {
     res.status(400).json({ error: params.error.message });
@@ -1216,7 +1244,7 @@ router.get("/certificates/:id", requireAuth, async (req, res): Promise<void> => 
 });
 
 // ── PATCH /certificates/:id ──────────────────────────────────────────────────
-router.patch("/certificates/:id", requireAuth, async (req, res): Promise<void> => {
+router.patch("/certificates/:id", requireAdmin, async (req, res): Promise<void> => {
   const params = UpdateCertificateParams.safeParse(req.params);
   if (!params.success) {
     res.status(400).json({ error: params.error.message });
@@ -1347,6 +1375,7 @@ router.patch("/certificates/:id", requireAuth, async (req, res): Promise<void> =
       savePhotoMapping(currentCert.verification_code, photoUrl);
     }
 
+    invalidateStatsCache();
     res.json(mapDbRowToCert(updatedRows[0]));
   } catch (err: any) {
     logger.error({ err }, "Error updating certificate");
@@ -1355,7 +1384,7 @@ router.patch("/certificates/:id", requireAuth, async (req, res): Promise<void> =
 });
 
 // ── POST /certificates/:id/regenerate ────────────────────────────────────────
-router.post("/certificates/:id/regenerate", requireAuth, async (req, res): Promise<void> => {
+router.post("/certificates/:id/regenerate", requireAdmin, async (req, res): Promise<void> => {
   try {
     const { data: rows, error: getError } = await supabase
       .from("certificates")
@@ -1394,7 +1423,7 @@ router.post("/certificates/:id/regenerate", requireAuth, async (req, res): Promi
 });
 
 // ── POST /certificates/bulk-regenerate ───────────────────────────────────────
-router.post("/certificates/bulk-regenerate", requireAuth, bulkCertificateRateLimiter, async (req, res): Promise<void> => {
+router.post("/certificates/bulk-regenerate", requireAdmin, bulkCertificateRateLimiter, async (req, res): Promise<void> => {
   try {
     const { ids, category, status } = req.body || {};
 
@@ -1465,7 +1494,7 @@ router.post("/certificates/bulk-regenerate", requireAuth, bulkCertificateRateLim
 });
 
 // ── POST /certificates/:id/revoke ────────────────────────────────────────────
-router.post("/certificates/:id/revoke", requireAuth, async (req, res): Promise<void> => {
+router.post("/certificates/:id/revoke", requireAdmin, async (req, res): Promise<void> => {
   try {
     const { data: certRows, error: getError } = await supabase
       .from("certificates")
@@ -1489,6 +1518,7 @@ router.post("/certificates/:id/revoke", requireAuth, async (req, res): Promise<v
 
     if (updateError) throw updateError;
 
+    invalidateStatsCache();
     res.json(mapDbRowToCert(rows[0]));
   } catch (err: any) {
     logger.error({ err }, "Error revoking certificate");
@@ -1497,7 +1527,7 @@ router.post("/certificates/:id/revoke", requireAuth, async (req, res): Promise<v
 });
 
 // ── DELETE /certificates/:id ─────────────────────────────────────────────────
-router.delete("/certificates/:id", requireAuth, async (req, res): Promise<void> => {
+router.delete("/certificates/:id", requireAdmin, async (req, res): Promise<void> => {
   try {
     const { data: certRows, error: getError } = await supabase
       .from("certificates")
@@ -1524,6 +1554,7 @@ router.delete("/certificates/:id", requireAuth, async (req, res): Promise<void> 
 
     if (deleteDbError) throw deleteDbError;
 
+    invalidateStatsCache();
     res.json({ success: true });
   } catch (err: any) {
     logger.error({ err }, "Error deleting certificate");
@@ -1763,11 +1794,11 @@ const handleCertificateEmailDispatch = async (req: any, res: any): Promise<void>
   }
 };
 
-router.post("/certificates/:id/email", requireAuth, handleCertificateEmailDispatch);
-router.post("/certificates/:id/send-email", requireAuth, handleCertificateEmailDispatch);
+router.post("/certificates/:id/email", requireAdmin, handleCertificateEmailDispatch);
+router.post("/certificates/:id/send-email", requireAdmin, handleCertificateEmailDispatch);
 
 // ── POST /certificates/:id/notify-hardcopy ──────────────────────────────────
-router.post("/certificates/:id/notify-hardcopy", requireAuth, async (req, res): Promise<void> => {
+router.post("/certificates/:id/notify-hardcopy", requireAdmin, async (req, res): Promise<void> => {
   try {
     const { data: rows, error } = await supabase
       .from("certificates")
@@ -1807,7 +1838,7 @@ router.post("/certificates/:id/notify-hardcopy", requireAuth, async (req, res): 
 });
 
 // ── POST /certificates/bulk-email (Batch Email Dispatch) ──────────────────────
-router.post("/certificates/bulk-email", requireAuth, bulkEmailRateLimiter, async (req, res): Promise<void> => {
+router.post("/certificates/bulk-email", requireAdmin, bulkEmailRateLimiter, async (req, res): Promise<void> => {
   try {
     const { ids } = req.body;
     if (!Array.isArray(ids) || ids.length === 0) {
@@ -1826,70 +1857,80 @@ router.post("/certificates/bulk-email", requireAuth, bulkEmailRateLimiter, async
     }
 
     const force = req.body?.force === true;
+    const isUpdated = req.body?.isUpdated === true;
+    const isRecertification = req.body?.isRecertification === true;
     const sentMembers: string[] = [];
     const skippedMembers: string[] = [];
     const alreadySent: string[] = [];
+    let failedCount = 0;
 
-    // Process asynchronously in background
-    (async () => {
-      for (const row of rows) {
-        const cert = mapDbRowToCert(row);
-        if (!cert.email || !cert.email.includes("@")) {
-          skippedMembers.push(cert.fullName);
-          continue;
-        }
-
-        // Email deduplication: skip if already sent, unless force=true
-        if (cert.emailSent && !force) {
-          alreadySent.push(`${cert.fullName} (${cert.email})`);
-          continue;
-        }
-
-        try {
-          const photoUrl = cert.photoUrl ? transformGoogleDriveUrl(cert.photoUrl) : null;
-          const pdfBytes = await generateCertificatePdf({
-            fullName: cert.fullName,
-            membershipNumber: cert.membershipNumber,
-            membershipCategory: cert.membershipCategory,
-            issueDate: cert.issueDate,
-            expiryDate: cert.expiryDate,
-            verificationCode: cert.verificationCode,
-            verificationUrl: cert.verificationUrl,
-            photoUrl,
-          });
-
-          const isUpdated = req.body?.isUpdated === true;
-          const isRecertification = req.body?.isRecertification === true;
-
-          const sent = await sendCertificateEmail({
-            fullName: cert.fullName,
-            email: cert.email,
-            membershipNumber: cert.membershipNumber,
-            membershipCategory: cert.membershipCategory,
-            issueDate: cert.issueDate,
-            admissionDate: cert.admissionDate,
-            pdfBytes,
-            verificationUrl: cert.verificationUrl,
-            isRecertification,
-            isUpdated,
-          });
-
-          if (sent) {
-            await supabase.from("certificates").update({ email_sent: true, email_sent_at: new Date().toISOString() }).eq("id", cert.id);
-            sentMembers.push(`${cert.fullName} (${cert.email})`);
-          }
-        } catch (itemErr) {
-          logger.error({ itemErr, certId: cert.id, email: cert.email }, "Bulk email dispatch item failed");
-        }
+    await runWithConcurrency(rows, 5, async (row) => {
+      const cert = mapDbRowToCert(row);
+      if (!cert.email || !cert.email.includes("@")) {
+        skippedMembers.push(cert.fullName);
+        return;
       }
-      logger.info({ sentCount: sentMembers.length, skippedCount: skippedMembers.length, alreadySent: alreadySent.length }, "Bulk certificate email batch finished");
-    })();
+
+      if (cert.emailSent && !force) {
+        alreadySent.push(`${cert.fullName} (${cert.email})`);
+        return;
+      }
+
+      try {
+        const photoUrl = cert.photoUrl ? transformGoogleDriveUrl(cert.photoUrl) : null;
+        const pdfBytes = await generateCertificatePdf({
+          fullName: cert.fullName,
+          membershipNumber: cert.membershipNumber,
+          membershipCategory: cert.membershipCategory,
+          issueDate: cert.issueDate,
+          expiryDate: cert.expiryDate,
+          verificationCode: cert.verificationCode,
+          verificationUrl: cert.verificationUrl,
+          photoUrl,
+        });
+
+        const sent = await sendCertificateEmail({
+          fullName: cert.fullName,
+          email: cert.email,
+          membershipNumber: cert.membershipNumber,
+          membershipCategory: cert.membershipCategory,
+          issueDate: cert.issueDate,
+          admissionDate: cert.admissionDate,
+          pdfBytes,
+          verificationUrl: cert.verificationUrl,
+          isRecertification,
+          isUpdated,
+        });
+
+        if (sent) {
+          await supabase
+            .from("certificates")
+            .update({ email_sent: true, email_sent_at: new Date().toISOString() })
+            .eq("id", cert.id);
+          sentMembers.push(`${cert.fullName} (${cert.email})`);
+        } else {
+          failedCount++;
+        }
+      } catch (itemErr) {
+        failedCount++;
+        logger.error({ itemErr, certId: cert.id, email: cert.email }, "Bulk email dispatch item failed");
+      }
+    });
+
+    logger.info(
+      { sentCount: sentMembers.length, skippedCount: skippedMembers.length, alreadySent: alreadySent.length, failedCount },
+      "Bulk certificate email batch finished",
+    );
 
     res.json({
       success: true,
-      message: `Initiated email dispatch for ${rows.filter(r => r.email).length} members with email addresses on file.`,
+      message: `Dispatched ${sentMembers.length} email(s) (${alreadySent.length} already sent, ${skippedMembers.length} missing email, ${failedCount} failed).`,
       totalSelected: rows.length,
-      withEmail: rows.filter(r => r.email).length,
+      withEmail: rows.filter((r) => r.email).length,
+      succeeded: sentMembers.length,
+      alreadySent: alreadySent.length,
+      skipped: skippedMembers.length,
+      failed: failedCount,
     });
   } catch (err: any) {
     logger.error({ err }, "Error in bulk email dispatch");

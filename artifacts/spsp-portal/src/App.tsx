@@ -14,7 +14,9 @@ const BulkGenerate = lazy(() => import("@/pages/BulkGenerate"));
 const CertificateDetail = lazy(() => import("@/pages/CertificateDetail"));
 const VerifyCertificate = lazy(() => import("@/pages/VerifyCertificate"));
 const Inductees = lazy(() => import("@/pages/Inductees"));
+const MembershipApplications = lazy(() => import("@/pages/MembershipApplications"));
 const InducteeRegister = lazy(() => import("@/pages/InducteeRegister"));
+const MembershipApply = lazy(() => import("@/pages/MembershipApply"));
 const HardcopyOrders = lazy(() => import("@/pages/HardcopyOrders"));
 const SignInPage = lazy(() => import("@/pages/SignIn"));
 const ConferenceParticipants = lazy(() => import("@/pages/ConferenceParticipants"));
@@ -44,9 +46,8 @@ setAuthTokenGetter(async () => {
 const basePath = import.meta.env.BASE_URL.replace(/\/$/, "");
 
 function HomeRedirect() {
-  const { user, isLoaded } = useUser();
-  const email = (user?.email || user?.primaryEmailAddress?.emailAddress || "").toLowerCase().trim();
-  if (isLoaded && user && email !== "rextofiz@gmail.com") {
+  const { userId, isLoaded, isAdmin, isAdminLoaded } = useAuth();
+  if (isLoaded && userId && isAdminLoaded && !isAdmin) {
     return <Redirect to="/conference/register" />;
   }
   return <Home />;
@@ -92,9 +93,13 @@ function SupabaseProviderWithRoutes() {
               <Route path="/admin/certificates/bulk" component={BulkGenerate} />
               <Route path="/admin/certificates/:id/edit" component={EditCertificate} />
               <Route path="/admin/certificates/:id" component={CertificateDetail} />
+              <Route path="/admin/applications" component={MembershipApplications} />
               <Route path="/admin/inductees" component={Inductees} />
               <Route path="/admin/orders" component={HardcopyOrders} />
               <Route path="/inductees/register" component={InducteeRegister} />
+              <Route path="/join" component={MembershipApply} />
+              <Route path="/apply" component={MembershipApply} />
+              <Route path="/membership/apply" component={MembershipApply} />
               <Route path="/verify" component={VerifyCertificate} />
               <Route path="/verify/*?" component={VerifyCertificate} />
               <Route path="/verification/*?" component={VerifyCertificate} />

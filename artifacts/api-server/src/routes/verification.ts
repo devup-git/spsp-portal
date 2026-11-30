@@ -3,6 +3,7 @@ import { supabase } from "../lib/supabase";
 import { logger } from "../lib/logger";
 import { verificationRateLimiter } from "../middlewares/rateLimit";
 import { getPhotoStore } from "../lib/dataStore";
+import { quotePostgrestValue, buildSafeIlikePattern } from "../lib/supabaseQuery";
 
 const router: IRouter = Router();
 
@@ -104,14 +105,17 @@ router.get(["/verify/*codeOrSlug", "/verify"], verificationRateLimiter, async (r
     if (!rows || rows.length === 0) {
       const slashNumber = queryParam.replace(/-/g, "/");
       const hyphenNumber = queryParam.replace(/\//g, "-");
+      const qOrig = quotePostgrestValue(queryParam);
+      const qSlash = quotePostgrestValue(slashNumber);
+      const qHyphen = quotePostgrestValue(hyphenNumber);
       const { data: numRows, error: numError } = await supabase
         .from("certificates")
         .select("*")
         .or(
-          `verification_code.ilike.${hyphenNumber},` +
-          `membership_number.ilike.${queryParam},` +
-          `membership_number.ilike.${slashNumber},` +
-          `membership_number.ilike.${hyphenNumber}`
+          `verification_code.ilike.${qHyphen},` +
+          `membership_number.ilike.${qOrig},` +
+          `membership_number.ilike.${qSlash},` +
+          `membership_number.ilike.${qHyphen}`
         );
 
       if (!numError && numRows && numRows.length > 0) {
@@ -135,10 +139,12 @@ router.get(["/verify/*codeOrSlug", "/verify"], verificationRateLimiter, async (r
 
     if (!rows || rows.length === 0) {
       // 4. Fallback: check conference participants table for unified verification
+      const qCode = quotePostgrestValue(queryParam);
+      const qName = buildSafeIlikePattern(queryParam);
       const { data: confRows, error: confErr } = await supabase
         .from("conference_participants")
         .select("*")
-        .or(`verification_code.ilike.${queryParam},full_name.ilike.%${queryParam}%`)
+        .or(`verification_code.ilike.${qCode},full_name.ilike.${qName}`)
         .limit(1);
 
       if (!confErr && confRows && confRows.length > 0) {

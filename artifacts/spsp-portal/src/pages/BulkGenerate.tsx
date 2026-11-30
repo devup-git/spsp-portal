@@ -12,25 +12,22 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, Di
 import { useToast } from "@/hooks/use-toast";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "wouter";
-import { 
-  ArrowLeft, 
-  Upload, 
-  FileText, 
-  AlertCircle, 
-  CheckCircle2, 
-  RefreshCw, 
-  HelpCircle, 
-  Download, 
-  Eye, 
-  Send, 
+import {
+  ArrowLeft,
+  Upload,
+  FileText,
+  AlertCircle,
+  CheckCircle2,
+  RefreshCw,
+  HelpCircle,
+  Download,
+  Send,
   MessageCircle,
-  Edit, 
-  Sparkles, 
-  Calendar, 
-  Building2, 
-  Hash, 
-  CheckCheck,
-  ExternalLink,
+  Edit,
+  Sparkles,
+  Calendar,
+  Building2,
+  Hash,
   X,
   FileCheck,
   Trash2,
@@ -43,71 +40,35 @@ import JSZip from "jszip";
 import { authFetch } from "@/lib/authFetch";
 import { PassportPhoto } from "@/components/PassportPhoto";
 import { normalizeImageUrl } from "@/lib/imageUtils";
-
-const ALLOWED_CATEGORIES = [
-  "Student Member",
-  "Associate Member",
-  "Full Member",
-  "Fellow",
-  "Honorary Fellow",
-  "Institutional Member",
-];
-
-const CATEGORY_CODES: Record<string, string> = {
-  "Fellow": "F",
-  "Full Member": "FM",
-  "Associate Member": "AM",
-  "Student Member": "SM",
-  "Honorary Fellow": "HF",
-  "Institutional Member": "IM",
-};
-
-interface ParsedRecord {
-  _id: string;
-  fullName: string;
-  email?: string;
-  membershipCategory: string;
-  membershipNumber?: string;
-  admissionDate?: string;
-  issueDate?: string;
-  expiryDate?: string;
-  photoUrl?: string;
-  errors: string[];
-  isValid: boolean;
-  isDuplicateInFile?: boolean;
-}
-
-interface GeneratedCertResult {
-  id?: string;
-  fullName: string;
-  membershipCategory: string;
-  membershipNumber: string;
-  email?: string;
-  issueDate?: string;
-  admissionDate?: string;
-  verificationCode?: string;
-  verificationUrl?: string;
-  pdfUrl?: string;
-  photoUrl?: string;
-  emailSent?: boolean;
-}
+import {
+  ALLOWED_CATEGORIES,
+  CATEGORY_CODES,
+  type ParsedRecord,
+  type GeneratedCertResult,
+  cleanNameString,
+  extractGridRows,
+  normalizeRow,
+  validateRecord,
+  applyDuplicateFlags,
+} from "@/lib/bulkCertParser";
+import { BulkResultsSection } from "@/components/bulk/BulkResultsSection";
 
 export default function BulkGenerate() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const bulkCreate = useBulkCreateCertificates();
-  
+
   const fileInputRef = useRef<HTMLInputElement>(null);
   const resultsRef = useRef<HTMLDivElement>(null);
   const previewRef = useRef<HTMLDivElement>(null);
-  
+
   const [file, setFile] = useState<File | null>(null);
   const [records, setRecords] = useState<ParsedRecord[]>([]);
   const [parsing, setParsing] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
   const [isProcessing, setIsProcessing] = useState(false);
-  
+
   // Issuance Mode & Category Filter State
   const [issuanceMode, setIssuanceMode] = useState<"recertification" | "induction">("recertification");
   const [selectedCategoryTab, setSelectedCategoryTab] = useState<string>("all");
@@ -116,7 +77,7 @@ export default function BulkGenerate() {
   const [bulkCategory, setBulkCategory] = useState<string>("Full Member");
   const [bulkDate, setBulkDate] = useState<string>(new Date().toISOString().split("T")[0]);
   const [bulkPrefix, setBulkPrefix] = useState<string>("SPSP/FM/2026/");
-  
+
   // Progress & Results
   const [progressInfo, setProgressInfo] = useState<{
     processed: number;
@@ -193,454 +154,6 @@ export default function BulkGenerate() {
     };
   }, [records.length]);
 
-  // Clean raw strings (remove bullet points, numbers e.g. "1. Dr. John", "2) Prof.")
-  const cleanNameString = (name: string): string => {
-    return String(name || "")
-      .replace(/^[\s\d]+[\.\)\-]\s*/, "") // Remove "1. ", "02) ", etc.
-      .replace(/^[\*\-•]\s*/, "")        // Remove "* ", "- ", "• "
-      .trim();
-  };
-
-  // Helper to locate the true table header row in a 2D grid (skipping title banners & cover text)
-  const findHeaderRowIndex = (grid: any[][]): number => {
-    const headerKeywords = [
-      "name", "fullname", "names", "surname", "firstname", 
-      "inductee", "candidate", "participant", "member", "category", "cadre", 
-      "s/n", "sn", "serial", "email", "date", "induction", "admission", "year"
-    ];
-
-    for (let r = 0; r < Math.min(grid.length, 20); r++) {
-      const row = grid[r];
-      if (!row || !Array.isArray(row)) continue;
-      
-      const nonEmptyCells = row.filter((c: any) => c !== undefined && c !== null && String(c).trim().length > 0);
-      // Table header rows typically have at least 2 non-empty columns (avoid title banners spanning single cells)
-      if (nonEmptyCells.length < 2) continue;
-
-      let matchCount = 0;
-      let hasNameOrSn = false;
-
-      for (const cell of nonEmptyCells) {
-        if (typeof cell === "string") {
-          const clean = cell.toLowerCase().trim().replace(/[\s_\-\/\.]/g, "");
-          if (headerKeywords.some((kw) => clean.includes(kw.replace(/[\s_\-\/\.]/g, "")))) {
-            matchCount++;
-          }
-          if (
-            clean.includes("name") ||
-            clean.includes("surname") ||
-            clean.includes("inductee") ||
-            clean.includes("member") ||
-            clean.includes("candidate") ||
-            clean.includes("participant") ||
-            clean === "sn" ||
-            clean === "s/n"
-          ) {
-            hasNameOrSn = true;
-          }
-        }
-      }
-
-      if (matchCount >= 1 && hasNameOrSn) {
-        return r;
-      }
-    }
-    return 0; // Default to first row
-  };
-
-  // Normalize header names to expected property keys and handle split name columns
-  const normalizeRow = (row: Record<string, any>): Record<string, any> => {
-    const normalized: Record<string, any> = {};
-
-    let title = "";
-    let surname = "";
-    let firstName = "";
-    let middleName = "";
-    let explicitFullName = "";
-
-    for (const [key, val] of Object.entries(row)) {
-      if (val === undefined || val === null || val === "") continue;
-      const strVal = String(val).trim();
-      if (!strVal) continue;
-
-      const rawKey = key.toLowerCase().trim();
-      const normKey = rawKey.replace(/[\s_\-\/\.]/g, "");
-
-      // Check if this is an S/N or sequential number column
-      const isSnColumn = /^(s\/?n|sn|itemno|serialno|num|#)$/i.test(rawKey);
-      if (isSnColumn) continue;
-
-      // 1. Separate Name Parts (Title, Surname, First Name, Middle/Other Names)
-      if (/^(title|salutation|prefix)$/i.test(rawKey)) {
-        title = strVal;
-        continue;
-      }
-      if (/^(surname|lastname|familyname)$/i.test(normKey)) {
-        surname = cleanNameString(strVal);
-        continue;
-      }
-      if (/^(firstname|givenname)$/i.test(normKey)) {
-        firstName = cleanNameString(strVal);
-        continue;
-      }
-      if (/^(othernames|othername|middlename|secondname)$/i.test(normKey)) {
-        middleName = cleanNameString(strVal);
-        continue;
-      }
-
-      // 2. Full Name / Name of Inductee / Candidate / Participant / Member
-      const isNameCol = (
-        normKey.includes("fullname") ||
-        normKey === "name" ||
-        normKey === "names" ||
-        normKey.includes("nameofinductee") ||
-        normKey.includes("inducteename") ||
-        normKey.includes("candidatename") ||
-        normKey.includes("participantname") ||
-        normKey.includes("membername") ||
-        normKey.includes("recipient") ||
-        normKey === "inductee" ||
-        normKey === "member" ||
-        normKey === "candidate" ||
-        normKey === "participant" ||
-        (normKey.includes("name") && !normKey.includes("category") && !normKey.includes("number") && !normKey.includes("file") && !normKey.includes("photo"))
-      );
-
-      // Avoid matching number/phone/cert columns as names
-      const isExcludedNumber = /(phone|serial|reg|cert|member|id|acc|bvn)no/i.test(normKey) || normKey.endsWith("number");
-
-      if (isNameCol && !isExcludedNumber) {
-        explicitFullName = cleanNameString(strVal);
-        continue;
-      }
-
-      // 3. Membership Category (ignore category serial columns)
-      if (normKey.includes("categoryserial") || normKey.includes("catserial")) {
-        continue;
-      }
-      if (
-        normKey.includes("category") ||
-        normKey.includes("class") ||
-        normKey.includes("cadre") ||
-        normKey.includes("grade") ||
-        normKey.includes("tier") ||
-        normKey.includes("type") ||
-        normKey === "membershipcategory" ||
-        normKey === "membershipclass"
-      ) {
-        normalized.membershipCategory = strVal;
-        continue;
-      }
-
-      // 4. Membership Number
-      // Priority 4a: Explicit New Membership Number (e.g. "New Membership Number (2026)")
-      if (
-        normKey.includes("newmembershipnumber") ||
-        normKey.includes("newmemberno") ||
-        normKey.includes("newno") ||
-        normKey.includes("membershipnumber2026") ||
-        normKey.includes("newcertno")
-      ) {
-        normalized.membershipNumber = strVal;
-        continue;
-      }
-
-      // Priority 4b: General / Previous Membership Number (only if not already set by new number)
-      if (
-        normKey.includes("memberno") ||
-        normKey.includes("membershipno") ||
-        normKey.includes("regno") ||
-        normKey.includes("certno") ||
-        normKey.includes("certificateno") ||
-        normKey === "id" ||
-        normKey === "spspno" ||
-        (normKey.includes("number") && !normKey.includes("phone"))
-      ) {
-        if (!normalized.membershipNumber) {
-          normalized.membershipNumber = strVal;
-        }
-        continue;
-      }
-
-      // 5. Email
-      if (normKey.includes("email") || normKey.includes("mail") || strVal.includes("@")) {
-        normalized.email = strVal;
-        continue;
-      }
-
-      // 6. Photo / Passport URL
-      if (
-        normKey.includes("photo") ||
-        normKey.includes("passport") ||
-        normKey.includes("picture") ||
-        normKey.includes("image") ||
-        normKey.includes("headshot") ||
-        normKey.includes("drivelink") ||
-        normKey.includes("driveurl") ||
-        normKey.includes("googledrive") ||
-        ((normKey.includes("drive") || normKey.includes("link") || normKey.includes("url") || normKey.includes("upload")) && (strVal.includes("drive.google.com") || strVal.includes("googleusercontent") || strVal.startsWith("http")))
-      ) {
-        normalized.photoUrl = normalizeImageUrl(strVal);
-        continue;
-      }
-
-      // 7. Dates (Induction Date, Admission Date, Issue Date, Year, Date of Induction, Date of Admission, etc.)
-      const isDateCol = (
-        normKey.includes("date") ||
-        normKey.includes("induction") ||
-        normKey.includes("admission") ||
-        normKey.includes("admit") ||
-        normKey.includes("issue") ||
-        normKey.includes("issuance") ||
-        normKey.includes("certdate") ||
-        normKey.includes("effectivedate") ||
-        normKey.includes("regdate") ||
-        normKey === "year" ||
-        normKey.includes("inductionyear") ||
-        normKey.includes("admissionyear") ||
-        normKey === "inducted" ||
-        normKey === "admitted"
-      );
-
-      if (isDateCol) {
-        // Try parsing directly from raw val or strVal
-        const parsedDate = parseDateValue(val) || parseDateValue(strVal);
-        if (parsedDate) {
-          if (normKey.includes("admission") || normKey.includes("admit") || normKey.includes("admissionyear")) {
-            normalized.admissionDate = parsedDate;
-            if (!normalized.issueDate) normalized.issueDate = parsedDate;
-          } else if (normKey.includes("issue") || normKey.includes("issuance")) {
-            normalized.issueDate = parsedDate;
-            if (!normalized.admissionDate) normalized.admissionDate = parsedDate;
-          } else if (normKey.includes("expiry") || normKey.includes("expire")) {
-            normalized.expiryDate = parsedDate;
-          } else {
-            // General Date / Induction Date / Year / Effective Date
-            normalized.issueDate = parsedDate;
-            if (!normalized.admissionDate) normalized.admissionDate = parsedDate;
-          }
-        } else {
-          // If not formatted yet, preserve string value for validateRecord
-          if (normKey.includes("admission") || normKey.includes("admit")) {
-            normalized.admissionDate = strVal;
-            if (!normalized.issueDate) normalized.issueDate = strVal;
-          } else if (normKey.includes("expiry")) {
-            normalized.expiryDate = strVal;
-          } else {
-            normalized.issueDate = strVal;
-            if (!normalized.admissionDate) normalized.admissionDate = strVal;
-          }
-        }
-        continue;
-      }
-    }
-
-    // Assemble full name from separate parts or explicit full name
-    if (explicitFullName) {
-      normalized.fullName = explicitFullName;
-    } else if (surname || firstName || middleName) {
-      const parts = [title, surname, firstName, middleName].filter(Boolean);
-      normalized.fullName = parts.join(" ").trim();
-    }
-
-    // Heuristic Fallback: If fullName is still empty, scan row values for a name-like string
-    if (!normalized.fullName) {
-      for (const [key, val] of Object.entries(row)) {
-        if (!val) continue;
-        const strVal = cleanNameString(String(val));
-        const rawKey = key.toLowerCase();
-
-        // Skip known non-name columns
-        if (/^(s\/?n|sn|no|#|id|email|date|category|cadre|phone|status|state)/i.test(rawKey)) continue;
-        if (typeof val === "number" || /^\d+$/.test(strVal)) continue; // purely numeric
-        if (strVal.includes("@")) continue; // email
-        if (ALLOWED_CATEGORIES.some((c) => c.toLowerCase() === strVal.toLowerCase())) continue; // category
-        if (/^\d{4}-\d{2}-\d{2}/.test(strVal)) continue; // date
-        if (/^https?:\/\//i.test(strVal)) continue; // url
-
-        // If string contains letters and spaces (2-4 words) and is between 3 and 70 characters
-        if (/^[a-zA-Z\s\.\-'\(\)]{3,70}$/.test(strVal) && strVal.includes(" ")) {
-          normalized.fullName = strVal;
-          break;
-        }
-      }
-    }
-
-    // Heuristic Fallback for Dates: If no date column matched yet, scan row values for date-like string or Excel serial
-    if (!normalized.issueDate && !normalized.admissionDate) {
-      for (const [key, val] of Object.entries(row)) {
-        if (!val) continue;
-        const rawKey = key.toLowerCase();
-        if (/^(s\/?n|sn|no|#|id|email|category|cadre|phone|status|state|name|fullname|photo|url|image)/i.test(rawKey)) continue;
-        const parsed = parseDateValue(val);
-        if (parsed) {
-          normalized.issueDate = parsed;
-          normalized.admissionDate = parsed;
-          break;
-        }
-      }
-    }
-
-    return normalized;
-  };
-
-  const parseDateValue = (val: any): string | undefined => {
-    if (val === undefined || val === null) return undefined;
-
-    // 1. If it's already a JS Date instance (e.g. from SheetJS cellDates: true)
-    if (val instanceof Date) {
-      if (isNaN(val.getTime())) return undefined;
-      const y = val.getFullYear();
-      const m = String(val.getMonth() + 1).padStart(2, "0");
-      const d = String(val.getDate()).padStart(2, "0");
-      return `${y}-${m}-${d}`;
-    }
-
-    const str = String(val).trim();
-    if (!str || str.toLowerCase() === "n/a" || str.toLowerCase() === "nil" || str === "-" || str.toLowerCase() === "none" || str.toLowerCase() === "null") {
-      return undefined;
-    }
-
-    // 2. Numeric Excel date serial (e.g. 44123 or "44123")
-    const num = typeof val === "number" ? val : Number(str);
-    if (!isNaN(num) && num > 10000 && num < 85000) {
-      try {
-        const dateObj = XLSX.SSF.parse_date_code(num);
-        if (dateObj && dateObj.y && dateObj.m && dateObj.d) {
-          const y = dateObj.y;
-          const m = String(dateObj.m).padStart(2, "0");
-          const d = String(dateObj.d).padStart(2, "0");
-          return `${y}-${m}-${d}`;
-        }
-      } catch (e) {
-        // Fallthrough
-      }
-    }
-
-    // 3. 4-digit Year only (e.g. 2018 or "2018")
-    if (/^\d{4}$/.test(str)) {
-      const year = parseInt(str, 10);
-      if (year >= 1970 && year <= 2099) {
-        return `${year}-01-01`;
-      }
-    }
-
-    // 4. ISO Date (YYYY-MM-DD or YYYY-MM-DDTHH:mm:ss...)
-    if (/^\d{4}-\d{2}-\d{2}/.test(str)) {
-      return str.split("T")[0];
-    }
-
-    // 5. YYYY/MM/DD or YYYY.MM.DD
-    const ymdMatch = str.match(/^(\d{4})[\/\.](\d{1,2})[\/\.](\d{1,2})$/);
-    if (ymdMatch) {
-      const y = ymdMatch[1];
-      const m = ymdMatch[2].padStart(2, "0");
-      const d = ymdMatch[3].padStart(2, "0");
-      return `${y}-${m}-${d}`;
-    }
-
-    // 6. DD/MM/YYYY, DD-MM-YYYY, DD.MM.YYYY, D/M/YYYY
-    const dmyMatch = str.match(/^(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{4})$/);
-    if (dmyMatch) {
-      const d = dmyMatch[1].padStart(2, "0");
-      const m = dmyMatch[2].padStart(2, "0");
-      const y = dmyMatch[3];
-      return `${y}-${m}-${d}`;
-    }
-
-    // 7. Month name formats (e.g. "12th May 2018", "12 May, 2018", "May 12, 2018", "12-May-2018", "May 2018")
-    const cleanedStr = str.replace(/(\d+)(st|nd|rd|th)/i, "$1").replace(/,/g, " ");
-    const parsed = new Date(cleanedStr);
-    if (!isNaN(parsed.getTime())) {
-      const y = parsed.getFullYear();
-      const m = String(parsed.getMonth() + 1).padStart(2, "0");
-      const d = String(parsed.getDate()).padStart(2, "0");
-      return `${y}-${m}-${d}`;
-    }
-
-    return undefined;
-  };
-
-  const normalizeCategory = (cat: string): string => {
-    const trimmed = cat.trim();
-    const matched = ALLOWED_CATEGORIES.find(
-      (allowed) => allowed.toLowerCase() === trimmed.toLowerCase()
-    );
-    if (matched) return matched;
-    
-    // Fuzzy matching
-    const lower = trimmed.toLowerCase();
-    if (lower.includes("fellow") && !lower.includes("honorary")) return "Fellow";
-    if (lower.includes("honorary")) return "Honorary Fellow";
-    if (lower.includes("full")) return "Full Member";
-    if (lower.includes("associate")) return "Associate Member";
-    if (lower.includes("student")) return "Student Member";
-    if (lower.includes("institution")) return "Institutional Member";
-
-    return trimmed;
-  };
-
-  const validateRecord = (row: Record<string, any>): ParsedRecord => {
-    const errors: string[] = [];
-    
-    const fullName = cleanNameString(String(row.fullName || ""));
-    if (!fullName) {
-      errors.push("Full Name is required");
-    }
-
-    let email = row.email ? String(row.email).trim() : undefined;
-    if (email && (email.toLowerCase() === "n/a" || email.toLowerCase() === "nil" || email === "-")) {
-      email = undefined;
-    }
-    if (email && !email.includes("@")) {
-      errors.push(`Invalid Email format: "${row.email}"`);
-    }
-
-    let membershipCategory = String(row.membershipCategory || "").trim();
-    if (!membershipCategory) {
-      errors.push("Membership Category is required");
-    } else {
-      membershipCategory = normalizeCategory(membershipCategory);
-      if (!ALLOWED_CATEGORIES.includes(membershipCategory)) {
-        errors.push(`Invalid Category. Allowed: ${ALLOWED_CATEGORIES.join(", ")}`);
-      }
-    }
-
-    const membershipNumber = row.membershipNumber ? String(row.membershipNumber).trim() : undefined;
-    
-    // Retain member-specific date from file (from admissionDate, issueDate, induction date, year, etc.)
-    const parsedAdmission = parseDateValue(row.admissionDate);
-    const parsedIssue = parseDateValue(row.issueDate);
-    const fileDate = parsedIssue || parsedAdmission;
-
-    // Maintain member's date from the file; only default if no date was present in the file for this member
-    const issueDate = parsedIssue || fileDate || bulkDate;
-    const admissionDate = parsedAdmission || fileDate || issueDate;
-    const expiryDate = parseDateValue(row.expiryDate);
-    const photoUrl = row.photoUrl ? String(row.photoUrl).trim() : undefined;
-
-    if (admissionDate && isNaN(new Date(admissionDate).getTime())) {
-      errors.push(`Invalid Admission Date: "${row.admissionDate}"`);
-    }
-    if (issueDate && isNaN(new Date(issueDate).getTime())) {
-      errors.push(`Invalid Issue Date: "${row.issueDate}"`);
-    }
-
-    return {
-      _id: row._id || Math.random().toString(36).substring(2, 10),
-      fullName,
-      email: email || undefined,
-      membershipCategory,
-      membershipNumber: membershipNumber || undefined,
-      admissionDate,
-      issueDate,
-      expiryDate,
-      photoUrl: photoUrl || undefined,
-      errors,
-      isValid: errors.length === 0,
-    };
-  };
-
   // Parse DOCX file using mammoth & JSZip for tables/paragraphs with smart header detection
   const parseDocxFile = async (docxFile: File): Promise<any[]> => {
     const arrayBuffer = await docxFile.arrayBuffer();
@@ -650,23 +163,23 @@ export default function BulkGenerate() {
       // 1. Try extracting tables using JSZip XML parser with header detection
       const zip = await JSZip.loadAsync(arrayBuffer);
       const documentXml = await zip.file("word/document.xml")?.async("string");
-      
+
       if (documentXml) {
         const parser = new DOMParser();
         const xmlDoc = parser.parseFromString(documentXml, "application/xml");
-        
+
         const tables = xmlDoc.getElementsByTagName("w:tbl");
         if (tables.length > 0) {
           for (let t = 0; t < tables.length; t++) {
             const tbl = tables[t];
             const trs = tbl.getElementsByTagName("w:tr");
             const tableGrid: string[][] = [];
-            
+
             for (let r = 0; r < trs.length; r++) {
               const tr = trs[r];
               const tcs = tr.getElementsByTagName("w:tc");
               const cellTexts: string[] = [];
-              
+
               for (let c = 0; c < tcs.length; c++) {
                 const tc = tcs[c];
                 const ps = tc.getElementsByTagName("w:p");
@@ -679,27 +192,13 @@ export default function BulkGenerate() {
                 }
                 cellTexts.push(tcText.trim());
               }
-              
+
               if (cellTexts.some((txt) => txt.length > 0)) {
                 tableGrid.push(cellTexts);
               }
             }
 
-            if (tableGrid.length > 0) {
-              const headerIndex = findHeaderRowIndex(tableGrid);
-              const headerRow = tableGrid[headerIndex] || [];
-              const headers = headerRow.map((h, idx) => (h ? String(h).trim() : `col_${idx}`));
-              const dataRows = tableGrid.slice(headerIndex + 1);
-
-              for (const rowCells of dataRows) {
-                if (!rowCells.some((c) => c.length > 0)) continue;
-                const rowObj: Record<string, any> = {};
-                headers.forEach((hdr, idx) => {
-                  rowObj[hdr] = rowCells[idx] || "";
-                });
-                rows.push(rowObj);
-              }
-            }
+            rows.push(...extractGridRows(tableGrid));
           }
         }
       }
@@ -709,12 +208,12 @@ export default function BulkGenerate() {
         const result = await mammoth.extractRawText({ arrayBuffer });
         const text = result.value;
         const lines = text.split("\n").map((l) => l.trim()).filter((l) => l.length > 0);
-        
+
         for (const line of lines) {
           if (/^(list of|society for|spsp|inductees|members|table|s\/n|no\.)/i.test(line)) {
             continue;
           }
-          
+
           if (line.includes(",") || line.includes("\t")) {
             const parts = line.split(/[,\t]+/).map((p) => p.trim());
             const rowObj: Record<string, any> = { fullName: cleanNameString(parts[0]) };
@@ -764,10 +263,10 @@ export default function BulkGenerate() {
     const fileName = selectedFile.name.toLowerCase();
     const isExcel = /\.(xlsx|xls|xlsm|xlsb)$/i.test(fileName);
     const isDocx = /\.docx$/i.test(fileName);
-    
+
     try {
       let rawData: any[] = [];
-      
+
       if (isDocx) {
         rawData = await parseDocxFile(selectedFile);
       } else if (isExcel) {
@@ -777,7 +276,7 @@ export default function BulkGenerate() {
             try {
               const data = e.target?.result;
               const workbook = XLSX.read(data, { type: "array", cellDates: true });
-              
+
               // Multi-sheet detection: Pick the sheet that contains the most rows
               let targetSheet = workbook.Sheets[workbook.SheetNames[0]];
               let maxRowCount = 0;
@@ -791,33 +290,7 @@ export default function BulkGenerate() {
               }
 
               const rawGrid = XLSX.utils.sheet_to_json<any[]>(targetSheet, { header: 1, blankrows: false, defval: "" });
-              if (!rawGrid || rawGrid.length === 0) {
-                resolve([]);
-                return;
-              }
-
-              const headerIndex = findHeaderRowIndex(rawGrid);
-              const headerRow = rawGrid[headerIndex] || [];
-              const headers = headerRow.map((h: any, idx: number) => {
-                const str = String(h ?? "").trim();
-                return str.length > 0 ? str : `col_${idx}`;
-              });
-
-              const dataRows = rawGrid.slice(headerIndex + 1);
-              const recordsList: any[] = [];
-
-              for (const rowCells of dataRows) {
-                if (!Array.isArray(rowCells) || !rowCells.some((c) => c !== undefined && c !== null && String(c).trim().length > 0)) {
-                  continue; // Skip blank rows
-                }
-                const rowObj: Record<string, any> = {};
-                headers.forEach((hdr, idx) => {
-                  rowObj[hdr] = rowCells[idx];
-                });
-                recordsList.push(rowObj);
-              }
-
-              resolve(recordsList);
+              resolve(extractGridRows(rawGrid));
             } catch (err) {
               reject(err);
             }
@@ -833,30 +306,7 @@ export default function BulkGenerate() {
             skipEmptyLines: true,
             complete: (results) => {
               const rawGrid = (results.data || []) as any[][];
-              if (!rawGrid.length) {
-                resolve([]);
-                return;
-              }
-              const headerIndex = findHeaderRowIndex(rawGrid);
-              const headerRow = rawGrid[headerIndex] || [];
-              const headers = headerRow.map((h: any, idx: number) => {
-                const str = String(h ?? "").trim();
-                return str.length > 0 ? str : `col_${idx}`;
-              });
-              const dataRows = rawGrid.slice(headerIndex + 1);
-              const recordsList: any[] = [];
-
-              for (const rowCells of dataRows) {
-                if (!Array.isArray(rowCells) || !rowCells.some((c) => c !== undefined && c !== null && String(c).trim().length > 0)) {
-                  continue;
-                }
-                const rowObj: Record<string, any> = {};
-                headers.forEach((hdr, idx) => {
-                  rowObj[hdr] = rowCells[idx];
-                });
-                recordsList.push(rowObj);
-              }
-              resolve(recordsList);
+              resolve(extractGridRows(rawGrid));
             },
             error: (err) => reject(err),
           });
@@ -864,7 +314,7 @@ export default function BulkGenerate() {
       }
 
       const parsed = rawData
-        .map((row) => validateRecord(normalizeRow(row)))
+        .map((row) => validateRecord(normalizeRow(row), bulkDate))
         .filter((record) => {
           // Filter out rows that are entirely empty or summary totals
           if (!record.fullName && !record.membershipNumber && !record.email) return false;
@@ -875,7 +325,7 @@ export default function BulkGenerate() {
       const flagged = applyDuplicateFlags(parsed);
       setRecords(flagged);
       setCurrentPage(1);
-      
+
       const readyCount = flagged.filter((r) => r.isValid && !r.isDuplicateInFile).length;
       const dupCount = flagged.filter((r) => r.isDuplicateInFile).length;
       const fileDatesCount = flagged.filter((r) => !!r.issueDate && r.issueDate !== bulkDate).length;
@@ -893,39 +343,6 @@ export default function BulkGenerate() {
     } finally {
       setParsing(false);
     }
-  };
-
-  // Duplicate detection across full name and category
-  const applyDuplicateFlags = (recs: ParsedRecord[]): ParsedRecord[] => {
-    const counts = new Map<string, number>();
-
-    // First pass: count occurrences of normalized name + category
-    for (const r of recs) {
-      const cleanName = cleanNameString(r.fullName).trim().toLowerCase();
-      const cat = r.membershipCategory ? r.membershipCategory.trim().toLowerCase() : "";
-      if (cleanName) {
-        const key = `${cleanName}::${cat}`;
-        counts.set(key, (counts.get(key) || 0) + 1);
-      }
-    }
-
-    // Second pass: assign duplicate flags and error messages
-    return recs.map((r) => {
-      const cleanName = cleanNameString(r.fullName).trim().toLowerCase();
-      const cat = r.membershipCategory ? r.membershipCategory.trim().toLowerCase() : "";
-      const key = `${cleanName}::${cat}`;
-      const isDup = Boolean(cleanName && (counts.get(key) || 0) > 1);
-      const errors = r.errors.filter((e) => !e.startsWith("Duplicate in file:"));
-      if (isDup) {
-        errors.push(`Duplicate in file: "${cleanNameString(r.fullName)}" appears multiple times under "${r.membershipCategory}"`);
-      }
-      return {
-        ...r,
-        isDuplicateInFile: isDup,
-        errors,
-        isValid: errors.length === 0,
-      };
-    });
   };
 
   // Remove duplicate entries from table with one click (keeps first occurrence)
@@ -969,7 +386,7 @@ export default function BulkGenerate() {
           ...r,
           issueDate: targetDate,
           admissionDate: targetDate,
-        });
+        }, bulkDate);
       }
       return r;
     })));
@@ -985,7 +402,7 @@ export default function BulkGenerate() {
       ...r,
       issueDate: targetDate,
       admissionDate: targetDate,
-    }))));
+    }, bulkDate))));
     toast({
       title: `Applied date to all records`,
       description: `Set date to ${targetDate} across all ${records.length} inductee records.`,
@@ -1006,7 +423,7 @@ export default function BulkGenerate() {
     setRecords(prev => applyDuplicateFlags(prev.map(r => validateRecord({
       ...r,
       membershipCategory: bulkCategory,
-    }))));
+    }, bulkDate))));
     toast({ title: `Applied category "${bulkCategory}" to all records.` });
   };
 
@@ -1048,7 +465,7 @@ export default function BulkGenerate() {
           const code = CATEGORY_CODES[cat] || "FM";
           categoryCounters[cat] = (categoryCounters[cat] || 0) + 1;
           const serial = String(categoryCounters[cat]).padStart(4, "0");
-          
+
           const allocatedNum = (selectedCategoryTab !== "all" && bulkPrefix)
             ? `${bulkPrefix}${serial}`
             : `SPSP/${code}/${year}/${serial}`;
@@ -1056,7 +473,7 @@ export default function BulkGenerate() {
           return validateRecord({
             ...r,
             membershipNumber: allocatedNum,
-          });
+          }, bulkDate);
         });
         return applyDuplicateFlags(updated);
       });
@@ -1094,7 +511,7 @@ export default function BulkGenerate() {
           } else if (field === "admissionDate" && value) {
             updatedRecord.issueDate = value;
           }
-          return validateRecord(updatedRecord);
+          return validateRecord(updatedRecord, bulkDate);
         }
         return r;
       });
@@ -1307,7 +724,7 @@ export default function BulkGenerate() {
   const handleSkipDbDuplicatesAndProceed = async () => {
     const dupNames = new Set(dbDuplicateCheck.duplicates.map(d => d.fullName.toLowerCase().trim()));
     const cleanRecords = records.filter(r => !dupNames.has(r.fullName.toLowerCase().trim()) && r.isValid && !r.isDuplicateInFile);
-    
+
     setRecords(prev => applyDuplicateFlags(prev.filter(r => !dupNames.has(r.fullName.toLowerCase().trim()))));
     setDbDuplicateCheck(prev => ({ ...prev, open: false }));
 
@@ -1435,9 +852,9 @@ export default function BulkGenerate() {
   const downloadTemplateCSV = () => {
     const headers = ["Full Name", "Email", "Membership Category", "Membership Number", "Admission Date", "Issue Date", "Expiry Date", "Passport Photo URL"];
     const sampleRow = ["Dr. John Tor Tsuwa", "dr.tsuwa@example.com", "Full Member", "SPSP/FM/2026/0001", "2026-03-09", "2026-03-09", "", "https://drive.google.com/file/d/1A2B3C4D5E6F/view"];
-    const csvContent = "data:text/csv;charset=utf-8," 
+    const csvContent = "data:text/csv;charset=utf-8,"
       + [headers.join(","), sampleRow.join(",")].join("\n");
-    
+
     const encodedUri = encodeURI(csvContent);
     const link = document.createElement("a");
     link.setAttribute("href", encodedUri);
@@ -1488,16 +905,15 @@ export default function BulkGenerate() {
                 onDragLeave={handleDragLeave}
                 onDrop={handleDrop}
                 onClick={triggerFileSelect}
-                className={`border-2 border-dashed rounded-2xl p-12 text-center cursor-pointer transition-all flex flex-col items-center justify-center gap-4 bg-white shadow-sm ${
-                  dragOver ? "border-primary bg-primary/5 scale-[1.01]" : "border-slate-300 hover:border-primary/60 hover:bg-slate-50/50"
-                }`}
+                className={`border-2 border-dashed rounded-2xl p-12 text-center cursor-pointer transition-all flex flex-col items-center justify-center gap-4 bg-white shadow-sm ${dragOver ? "border-primary bg-primary/5 scale-[1.01]" : "border-slate-300 hover:border-primary/60 hover:bg-slate-50/50"
+                  }`}
               >
-                <input 
-                  type="file" 
-                  ref={fileInputRef} 
-                  onChange={handleFileChange} 
-                  accept=".docx,.csv,.xlsx,.xls,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv" 
-                  className="hidden" 
+                <input
+                  type="file"
+                  ref={fileInputRef}
+                  onChange={handleFileChange}
+                  accept=".docx,.csv,.xlsx,.xls,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv"
+                  className="hidden"
                 />
                 <div className="p-4 bg-primary/10 rounded-2xl text-primary shadow-inner">
                   <Upload className="h-10 w-10" />
@@ -1559,7 +975,7 @@ export default function BulkGenerate() {
             {/* Parsed Preview Table & Quick-Fill Toolbar */}
             {records.length > 0 && !isProcessing && (
               <div ref={previewRef} className="space-y-6">
-                
+
                 {/* Batch Quick-Fill Toolbar for Missing Details */}
                 <div className="bg-gradient-to-r from-slate-900 to-[#071e50] text-white rounded-2xl p-6 shadow-md space-y-4">
                   <div className="flex items-center justify-between flex-wrap gap-2">
@@ -1776,14 +1192,13 @@ export default function BulkGenerate() {
                     <Button variant="outline" onClick={() => { setFile(null); setRecords([]); }} className="shrink-0">
                       Clear & Upload Another
                     </Button>
-                    <Button 
-                      onClick={handleGenerate} 
+                    <Button
+                      onClick={handleGenerate}
                       disabled={validCount === 0 || duplicateCount > 0 || isProcessing}
-                      className={`font-bold px-6 shadow-md shrink-0 whitespace-nowrap ${
-                        duplicateCount > 0 
-                          ? "bg-amber-600 hover:bg-amber-700 text-white cursor-not-allowed" 
-                          : "bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950"
-                      }`}
+                      className={`font-bold px-6 shadow-md shrink-0 whitespace-nowrap ${duplicateCount > 0
+                        ? "bg-amber-600 hover:bg-amber-700 text-white cursor-not-allowed"
+                        : "bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950"
+                        }`}
                     >
                       {duplicateCount > 0 ? `Duplicates Detected (${duplicateCount})` : `Generate ${validCount} Certificates`}
                     </Button>
@@ -1867,10 +1282,10 @@ export default function BulkGenerate() {
                               const actualIndex = (currentPage - 1) * 10 + relativeIndex;
                               return (
                                 <TableRow key={record._id || actualIndex} className={
-                                  record.isDuplicateInFile 
-                                    ? "bg-amber-50/60 hover:bg-amber-100/50 border-l-4 border-l-amber-500" 
-                                    : record.isValid 
-                                      ? "hover:bg-slate-50" 
+                                  record.isDuplicateInFile
+                                    ? "bg-amber-50/60 hover:bg-amber-100/50 border-l-4 border-l-amber-500"
+                                    : record.isValid
+                                      ? "hover:bg-slate-50"
                                       : "bg-red-50/30 hover:bg-red-50/50"
                                 }>
                                   <TableCell className="text-center font-mono text-xs text-muted-foreground">
@@ -2000,7 +1415,7 @@ export default function BulkGenerate() {
                           <strong>{Math.min(displayed.length, currentPage * 10)}</strong> of{" "}
                           <strong>{displayed.length}</strong> inductees {selectedCategoryTab !== "all" ? `in ${selectedCategoryTab}` : ""}
                         </div>
-                        
+
                         {displayed.length > 10 && (
                           <div className="flex items-center gap-2">
                             <Button
@@ -2034,250 +1449,27 @@ export default function BulkGenerate() {
             )}
           </>
         ) : (
-          /* Post-Generation Review & Dispatch Panel */
-          <div ref={resultsRef} className="space-y-8 animate-in fade-in">
-            {/* Header Summary Banner */}
-            <div className="bg-gradient-to-r from-[#071e50] via-[#0b2b6f] to-[#071e50] text-white rounded-2xl p-8 shadow-xl flex flex-col md:flex-row items-center justify-between gap-6">
-              <div className="flex items-center gap-5 text-left">
-                <div className="p-4 bg-emerald-500/20 text-emerald-400 rounded-2xl border border-emerald-500/30">
-                  <CheckCircle2 className="h-10 w-10" />
-                </div>
-                <div>
-                  <div className="flex items-center gap-2 text-amber-400 text-xs font-bold uppercase tracking-wider">
-                    <Sparkles className="h-4 w-4" />
-                    Batch Generation Completed
-                  </div>
-                  <h2 className="text-2xl sm:text-3xl font-extrabold text-white">
-                    {results.succeeded} Certificates Generated & Ready
-                  </h2>
-                  <p className="text-slate-200 text-xs sm:text-sm mt-1">
-                    You can inspect previews, perform instant edits, or approve and dispatch official credentials to member emails.
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-3 w-full md:w-auto justify-end">
-                <Button
-                  onClick={handleSendAllEmails}
-                  disabled={isSendingAll || generatedCerts.length === 0}
-                  className="bg-blue-600 hover:bg-blue-700 text-white font-bold shadow-lg h-11 px-5"
-                >
-                  {isSendingAll ? (
-                    <>
-                      <RefreshCw className="mr-2 h-4 w-4 animate-spin" />
-                      Sending All Emails...
-                    </>
-                  ) : (
-                    <>
-                      <Send className="mr-2 h-4 w-4" />
-                      Send All Batch Emails
-                    </>
-                  )}
-                </Button>
-
-                <Button
-                  onClick={handleSendAllWhatsApp}
-                  disabled={generatedCerts.length === 0}
-                  className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold shadow-lg h-11 px-5"
-                >
-                  <MessageCircle className="mr-2 h-4 w-4" />
-                  Send WhatsApp Broadcast
-                </Button>
-
-                <Button
-                  variant="outline"
-                  onClick={() => { setFile(null); setRecords([]); setResults(null); setGeneratedCerts([]); }}
-                  className="bg-white/10 hover:bg-white/20 text-white border-white/20 h-11"
-                >
-                  Generate Another Batch
-                </Button>
-              </div>
-            </div>
-
-            {/* Generated Certificates List for Review & Dispatch */}
-            <div className="bg-white rounded-2xl shadow-sm border border-border overflow-hidden">
-              <div className="p-5 border-b border-border bg-slate-50/70 flex items-center justify-between">
-                <div>
-                  <h3 className="font-bold text-base text-foreground">Generated Member Certificates</h3>
-                  <p className="text-xs text-muted-foreground">Review rendered certificates, launch full previews, or transmit emails &amp; WhatsApp links individually.</p>
-                </div>
-                <Badge className="bg-emerald-100 text-emerald-800 border-emerald-200 font-bold">
-                  {generatedCerts.length} Verified
-                </Badge>
-              </div>
-
-              <div className="overflow-x-auto">
-                <Table>
-                  <TableHeader className="bg-slate-100/70">
-                    <TableRow>
-                      <TableHead className="w-12 text-center">#</TableHead>
-                      <TableHead className="min-w-[190px]">Recipient Full Name</TableHead>
-                      <TableHead className="min-w-[140px]">Category</TableHead>
-                      <TableHead className="min-w-[150px]">Membership Number</TableHead>
-                      <TableHead className="min-w-[130px]">Certificate Date</TableHead>
-                      <TableHead className="min-w-[180px]">Email Address</TableHead>
-                      <TableHead className="min-w-[130px]">Public Verification</TableHead>
-                      <TableHead className="min-w-[290px] text-right">Actions</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {generatedCerts.map((cert, idx) => (
-                      <TableRow key={cert.id || idx} className="hover:bg-slate-50">
-                        <TableCell className="text-center font-mono text-xs text-muted-foreground">{idx + 1}</TableCell>
-                        <TableCell className="font-bold text-foreground text-sm">{cert.fullName}</TableCell>
-                        <TableCell>
-                          <Badge variant="outline" className="bg-amber-50 text-amber-900 border-amber-200 text-xs font-semibold whitespace-nowrap">
-                            {cert.membershipCategory}
-                          </Badge>
-                        </TableCell>
-                        <TableCell className="font-mono text-xs text-muted-foreground">{cert.membershipNumber}</TableCell>
-                        <TableCell className="font-mono text-xs font-semibold text-slate-700 whitespace-nowrap">
-                          {cert.issueDate || cert.admissionDate || "N/A"}
-                        </TableCell>
-                        <TableCell className="text-xs">
-                          {cert.email ? (
-                            <span className="font-medium text-foreground">{cert.email}</span>
-                          ) : (
-                            <span className="italic text-slate-400">No email registered</span>
-                          )}
-                        </TableCell>
-                        <TableCell>
-                          {cert.verificationUrl ? (
-                            <a
-                              href={cert.verificationUrl}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="text-xs text-blue-600 hover:text-blue-800 underline font-mono flex items-center gap-1 whitespace-nowrap"
-                            >
-                              Verify Online <ExternalLink className="h-3 w-3" />
-                            </a>
-                          ) : (
-                            <span className="text-xs text-slate-400">N/A</span>
-                          )}
-                        </TableCell>
-                        <TableCell className="text-right">
-                          <div className="flex items-center justify-end gap-2 shrink-0 whitespace-nowrap">
-                            {/* Preview Button */}
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onClick={() => setPreviewCert(cert)}
-                              className="h-8 text-xs border-slate-300 shrink-0"
-                            >
-                              <Eye className="h-3.5 w-3.5 mr-1 text-primary" /> Preview
-                            </Button>
-
-                            {/* Email Dispatch Button */}
-                            <Button
-                              size="sm"
-                              onClick={() => handleSendEmail(cert)}
-                              disabled={isSendingEmail[cert.id!] || !cert.email}
-                              className={`h-8 text-xs font-semibold shrink-0 ${
-                                cert.emailSent 
-                                  ? "bg-emerald-100 text-emerald-800 hover:bg-emerald-200 border border-emerald-300" 
-                                  : "bg-blue-600 text-white hover:bg-blue-700"
-                              }`}
-                            >
-                              {isSendingEmail[cert.id!] ? (
-                                <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                              ) : cert.emailSent ? (
-                                <>
-                                  <CheckCheck className="h-3.5 w-3.5 mr-1" /> Sent
-                                </>
-                              ) : (
-                                <>
-                                  <Send className="h-3.5 w-3.5 mr-1" /> Send Email
-                                </>
-                              )}
-                            </Button>
-
-                            {/* WhatsApp Link Button */}
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onClick={() => handleSendWhatsApp(cert)}
-                              className="h-8 text-xs font-semibold border-emerald-500 text-emerald-700 hover:bg-emerald-50 shrink-0"
-                            >
-                              <MessageCircle className="h-3.5 w-3.5 mr-1 text-emerald-600" /> WhatsApp
-                            </Button>
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              </div>
-            </div>
+          <div ref={resultsRef}>
+            <BulkResultsSection
+              succeededCount={results.succeeded}
+              generatedCerts={generatedCerts}
+              isSendingAll={isSendingAll}
+              isSendingEmail={isSendingEmail}
+              previewCert={previewCert}
+              onSetPreviewCert={setPreviewCert}
+              onSendEmail={handleSendEmail}
+              onSendAllEmails={handleSendAllEmails}
+              onSendWhatsApp={handleSendWhatsApp}
+              onSendAllWhatsApp={handleSendAllWhatsApp}
+              onReset={() => {
+                setFile(null);
+                setRecords([]);
+                setResults(null);
+                setGeneratedCerts([]);
+              }}
+            />
           </div>
         )}
-
-        {/* Certificate Preview Modal */}
-        <Dialog open={!!previewCert} onOpenChange={(open) => !open && setPreviewCert(null)}>
-          <DialogContent className="max-w-4xl max-h-[90vh] overflow-y-auto p-6">
-            <DialogHeader>
-              <DialogTitle className="text-xl font-bold font-serif flex items-center gap-2">
-                <FileCheck className="h-5 w-5 text-amber-500" />
-                Certificate Preview: {previewCert?.fullName}
-              </DialogTitle>
-              <DialogDescription>
-                {previewCert?.membershipCategory} • {previewCert?.membershipNumber} • Issue Date: {previewCert?.issueDate}
-              </DialogDescription>
-            </DialogHeader>
-
-            <div className="py-4 space-y-4">
-              {/* PDF Preview Frame */}
-              <div className="border border-slate-200 rounded-xl overflow-hidden bg-slate-100 flex items-center justify-center min-h-[500px]">
-                {previewCert?.pdfUrl ? (
-                  <iframe
-                    src={`${previewCert.pdfUrl}#toolbar=0`}
-                    title="Certificate Preview"
-                    className="w-full h-[550px] rounded-lg"
-                  />
-                ) : previewCert?.id ? (
-                  <iframe
-                    src={`/api/certificates/${previewCert.id}/download`}
-                    title="Certificate Preview"
-                    className="w-full h-[550px] rounded-lg"
-                  />
-                ) : (
-                  <div className="p-8 text-center text-muted-foreground">
-                    Preview link generating...
-                  </div>
-                )}
-              </div>
-
-              {/* Action Bar */}
-              <div className="flex items-center justify-between flex-wrap gap-3 bg-slate-50 p-4 rounded-xl border border-slate-200">
-                <div className="text-xs text-muted-foreground">
-                  Verification Code: <strong className="font-mono text-foreground">{previewCert?.verificationCode}</strong>
-                </div>
-                <div className="flex items-center gap-2">
-                  {previewCert?.pdfUrl && (
-                    <Button asChild variant="outline" size="sm" className="h-9">
-                      <a href={previewCert.pdfUrl} target="_blank" rel="noreferrer" download>
-                        <Download className="h-4 w-4 mr-1.5" /> Download PDF
-                      </a>
-                    </Button>
-                  )}
-                  <Button
-                    size="sm"
-                    onClick={() => previewCert && handleSendEmail(previewCert)}
-                    disabled={!previewCert?.email || Boolean(previewCert?.id && isSendingEmail[previewCert.id])}
-                    className="bg-primary hover:bg-primary/90 text-white font-semibold h-9"
-                  >
-                    <Send className="h-4 w-4 mr-1.5" /> Approve & Transmit Email
-                  </Button>
-                </div>
-              </div>
-            </div>
-
-            <DialogFooter>
-              <Button variant="outline" onClick={() => setPreviewCert(null)}>
-                Close Preview
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
 
         {/* Pre-generation Database Duplicates Modal */}
         <Dialog open={dbDuplicateCheck.open} onOpenChange={(open) => !open && setDbDuplicateCheck(prev => ({ ...prev, open: false }))}>

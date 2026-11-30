@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { AdminLayout } from "@/components/AdminLayout";
-import { useUser } from "@/components/SupabaseAuthProvider";
+import { useAuth } from "@/components/SupabaseAuthProvider";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -57,9 +57,8 @@ interface CreatedCertificate {
 
 export default function ConferenceNewCertificate() {
   const { toast } = useToast();
-  const { user } = useUser();
-  const userEmail = (user?.email || user?.primaryEmailAddress?.emailAddress || "").toLowerCase().trim();
-  const isSuperAdmin = userEmail === "rextofiz@gmail.com";
+  const { isAdmin } = useAuth();
+  const isSuperAdmin = isAdmin;
 
   const [form, setForm] = useState({
     fullName: "",
@@ -524,7 +523,7 @@ export default function ConferenceNewCertificate() {
             <Button
               type="submit"
               disabled={loading}
-              className="bg-teal-800 hover:bg-teal-900 text-white font-bold px-8 h-12 gap-2 shadow-md text-sm ml-auto"
+              className="w-full sm:w-auto min-h-[48px] bg-teal-800 hover:bg-teal-900 text-white font-bold px-8 h-12 gap-2 shadow-md text-sm sm:ml-auto"
             >
               {loading ? (
                 <>

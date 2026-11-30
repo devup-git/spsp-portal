@@ -1,7 +1,7 @@
 import { Router, type IRouter } from "express";
 import { supabase } from "../lib/supabase";
 import { logger } from "../lib/logger";
-import { requireAuth } from "../middlewares/auth";
+import { requireAdmin } from "../middlewares/auth";
 import { publicFormRateLimiter } from "../middlewares/rateLimit";
 import {
   transformGoogleDriveUrl,
@@ -9,9 +9,11 @@ import {
   generateVerificationUrl,
   generateMembershipNumber,
   generateCertificatePdf,
+  computeCohort,
 } from "../lib/certGen";
 import { getNextSerial } from "../lib/serial";
 import { sendCertificateEmail, sendHardcopyNotificationEmail } from "../lib/email";
+import { invalidateStatsCache } from "./certificates";
 import {
   getInducteeSubmissions,
   getInducteeById,
@@ -23,8 +25,46 @@ import {
   type InducteeSubmission,
 } from "../lib/dataStore";
 import { processAndStorePhoto } from "../lib/photoStorage";
+import { quotePostgrestValue } from "../lib/supabaseQuery";
 
 const router: IRouter = Router();
+
+async function findCertificateForInductee(
+  inductee: InducteeSubmission,
+): Promise<{ verificationUrl: string; membershipNumber: string } | null> {
+  let verificationUrl = "";
+  let membershipNumber = inductee.membershipNumber || "";
+
+  if (inductee.certificateId) {
+    const { data: cert } = await supabase
+      .from("certificates")
+      .select("verification_url, verification_code, membership_number")
+      .eq("id", inductee.certificateId)
+      .maybeSingle();
+    if (cert) {
+      verificationUrl = cert.verification_url || generateVerificationUrl(cert.verification_code);
+      membershipNumber = cert.membership_number || membershipNumber;
+    }
+  }
+
+  if (!verificationUrl) {
+    const { data: certRows } = await supabase
+      .from("certificates")
+      .select("verification_url, verification_code, membership_number")
+      .or(
+        `email.eq.${quotePostgrestValue(inductee.email)},full_name.eq.${quotePostgrestValue(inductee.fullName)}`,
+      )
+      .limit(1);
+
+    if (certRows && certRows.length > 0) {
+      verificationUrl = certRows[0].verification_url || generateVerificationUrl(certRows[0].verification_code);
+      membershipNumber = certRows[0].membership_number || membershipNumber;
+    }
+  }
+
+  if (!verificationUrl) return null;
+  return { verificationUrl, membershipNumber };
+}
 
 function slugify(text: string): string {
   return text
@@ -102,7 +142,7 @@ router.post("/inductees/register", publicFormRateLimiter, async (req, res): Prom
 });
 
 // GET /inductees — Admin listing
-router.get("/inductees", requireAuth, async (req, res): Promise<void> => {
+router.get("/inductees", requireAdmin, async (req, res): Promise<void> => {
   try {
     const { status, cohort, search } = req.query;
     let submissions = await getInducteeSubmissions();
@@ -137,7 +177,7 @@ router.get("/inductees", requireAuth, async (req, res): Promise<void> => {
 });
 
 // POST /inductees/:id/approve — Admin Approves Inductee
-router.post("/inductees/:id/approve", requireAuth, async (req, res): Promise<void> => {
+router.post("/inductees/:id/approve", requireAdmin, async (req, res): Promise<void> => {
   try {
     const rawId = req.params.id;
     const id = (Array.isArray(rawId) ? rawId[0] : rawId) as string;
@@ -208,6 +248,7 @@ router.post("/inductees/:id/approve", requireAuth, async (req, res): Promise<voi
       pdfUrl = `/api/certificates/pdf/${pdfFilename}`;
 
       // Insert into certificates table
+      const cohort = inductee.cohort || computeCohort(issueDate);
       const { data, error: insertError } = await supabase
         .from("certificates")
         .insert({
@@ -222,6 +263,8 @@ router.post("/inductees/:id/approve", requireAuth, async (req, res): Promise<voi
           pdf_url: pdfUrl,
           photo_url: photoUrl,
           email: inductee.email,
+          email_sent: false,
+          cohort,
           status: "active",
           created_at: nowIso,
           updated_at: nowIso,
@@ -283,22 +326,36 @@ router.post("/inductees/:id/approve", requireAuth, async (req, res): Promise<voi
       }
     }
 
-    // Send High-Priority Email to inductee
-    if (pdfBytes) {
-      sendCertificateEmail({
-        fullName: inductee.fullName,
-        email: inductee.email,
-        membershipNumber,
-        membershipCategory: inductee.membershipCategory,
-        issueDate,
-        admissionDate: issueDate,
-        pdfBytes,
-        verificationUrl,
-        isNewInductee: true,
-      }).catch((err) => {
+    // Send High-Priority Email to inductee synchronously for serverless reliability
+    let emailDelivered = false;
+    if (pdfBytes && cert?.id) {
+      try {
+        emailDelivered = await sendCertificateEmail({
+          fullName: inductee.fullName,
+          email: inductee.email,
+          membershipNumber,
+          membershipCategory: inductee.membershipCategory,
+          issueDate,
+          admissionDate: issueDate,
+          pdfBytes,
+          verificationUrl,
+          isNewInductee: true,
+        });
+        if (emailDelivered) {
+          const sentAt = new Date().toISOString();
+          await supabase
+            .from("certificates")
+            .update({ email_sent: true, email_sent_at: sentAt })
+            .eq("id", cert.id);
+          cert.email_sent = true;
+          cert.email_sent_at = sentAt;
+        }
+      } catch (err) {
         logger.error({ err, email: inductee.email }, "Failed to send inductee approval email");
-      });
+      }
     }
+
+    invalidateStatsCache();
 
     // Generate direct single-transmission WhatsApp URL
     let whatsAppUrl: string | null = null;
@@ -325,6 +382,9 @@ router.post("/inductees/:id/approve", requireAuth, async (req, res): Promise<voi
       pdfUrl: cert.pdf_url ?? null,
       photoUrl: cert.photo_url ?? photoUrl,
       email: cert.email ?? null,
+      emailSent: Boolean(cert.email_sent),
+      emailSentAt: cert.email_sent_at ?? null,
+      cohort: cert.cohort ?? null,
       status: cert.status,
       createdAt: cert.created_at ? new Date(cert.created_at).toISOString() : null,
       updatedAt: cert.updated_at ? new Date(cert.updated_at).toISOString() : null,
@@ -332,7 +392,10 @@ router.post("/inductees/:id/approve", requireAuth, async (req, res): Promise<voi
 
     res.json({
       success: true,
-      message: `Inductee approved! Record moved to Certificate Registry (${membershipNumber}) and email transmitted to ${inductee.email}`,
+      emailSent: emailDelivered,
+      message: emailDelivered
+        ? `Inductee approved! Record moved to Certificate Registry (${membershipNumber}) and email transmitted to ${inductee.email}`
+        : `Inductee approved and certificate issued (${membershipNumber}). Email delivery could not be confirmed automatically.`,
       certificate: mappedCert,
       whatsAppUrl,
       inductee,
@@ -344,7 +407,7 @@ router.post("/inductees/:id/approve", requireAuth, async (req, res): Promise<voi
 });
 
 // POST /inductees/:id/decline — Admin Declines Inductee
-router.post("/inductees/:id/decline", requireAuth, async (req, res): Promise<void> => {
+router.post("/inductees/:id/decline", requireAdmin, async (req, res): Promise<void> => {
   try {
     const rawId = req.params.id;
     const id = (Array.isArray(rawId) ? rawId[0] : rawId) as string;
@@ -368,7 +431,7 @@ router.post("/inductees/:id/decline", requireAuth, async (req, res): Promise<voi
 });
 
 // DELETE /inductees/:id — Admin Deletes Inductee Submission
-router.delete("/inductees/:id", requireAuth, async (req, res): Promise<void> => {
+router.delete("/inductees/:id", requireAdmin, async (req, res): Promise<void> => {
   try {
     const rawId = req.params.id;
     const id = (Array.isArray(rawId) ? rawId[0] : rawId) as string;
@@ -390,7 +453,7 @@ router.delete("/inductees/:id", requireAuth, async (req, res): Promise<void> => 
 });
 
 // POST /inductees/:id/notify-hardcopy — Dispatch Hard Copy Order Link Email
-router.post("/inductees/:id/notify-hardcopy", requireAuth, async (req, res): Promise<void> => {
+router.post("/inductees/:id/notify-hardcopy", requireAdmin, async (req, res): Promise<void> => {
   try {
     const rawId = req.params.id;
     const id = (Array.isArray(rawId) ? rawId[0] : rawId) as string;
@@ -406,42 +469,14 @@ router.post("/inductees/:id/notify-hardcopy", requireAuth, async (req, res): Pro
       return;
     }
 
-    // Attempt to locate issued certificate details
-    let verificationUrl = "";
-    let membershipNumber = inductee.membershipNumber || "";
-
-    if (inductee.certificateId) {
-      const { data: cert } = await supabase
-        .from("certificates")
-        .select("verification_url, verification_code, membership_number")
-        .eq("id", inductee.certificateId)
-        .single();
-      if (cert) {
-        verificationUrl = cert.verification_url || generateVerificationUrl(cert.verification_code);
-        membershipNumber = cert.membership_number || membershipNumber;
-      }
-    }
-
-    // Fallback: search certificates table by full name or email if certificateId was not linked
-    if (!verificationUrl) {
-      const { data: certRows } = await supabase
-        .from("certificates")
-        .select("verification_url, verification_code, membership_number")
-        .or(`email.eq.${inductee.email},full_name.eq.${inductee.fullName}`)
-        .limit(1);
-
-      if (certRows && certRows.length > 0) {
-        verificationUrl = certRows[0].verification_url || generateVerificationUrl(certRows[0].verification_code);
-        membershipNumber = certRows[0].membership_number || membershipNumber;
-      }
-    }
-
-    if (!verificationUrl) {
+    const resolvedCert = await findCertificateForInductee(inductee);
+    if (!resolvedCert) {
       res.status(400).json({
         error: "This inductee does not have an approved certificate on the registry yet. Please approve their certificate first before dispatching the hardcopy order link.",
       });
       return;
     }
+    const { verificationUrl, membershipNumber } = resolvedCert;
 
     const sent = await sendHardcopyNotificationEmail({
       fullName: inductee.fullName,
@@ -469,7 +504,7 @@ router.post("/inductees/:id/notify-hardcopy", requireAuth, async (req, res): Pro
 });
 
 // POST /inductees/notify-hardcopy-batch — Batch Dispatch to Hard Copy Candidates
-router.post("/inductees/notify-hardcopy-batch", requireAuth, async (req, res): Promise<void> => {
+router.post("/inductees/notify-hardcopy-batch", requireAdmin, async (req, res): Promise<void> => {
   try {
     const inductees = await getInducteeSubmissions();
     const notifyAllApproved = req.body?.notifyAllApproved === true;
@@ -494,39 +529,12 @@ router.post("/inductees/notify-hardcopy-batch", requireAuth, async (req, res): P
 
     for (const inductee of targetInductees) {
       try {
-        let verificationUrl = "";
-        let membershipNumber = inductee.membershipNumber || "";
-
-        if (inductee.certificateId) {
-          const { data: cert } = await supabase
-            .from("certificates")
-            .select("verification_url, verification_code, membership_number")
-            .eq("id", inductee.certificateId)
-            .single();
-          if (cert) {
-            verificationUrl = cert.verification_url || generateVerificationUrl(cert.verification_code);
-            membershipNumber = cert.membership_number || membershipNumber;
-          }
-        }
-
-        if (!verificationUrl) {
-          const { data: certRows } = await supabase
-            .from("certificates")
-            .select("verification_url, verification_code, membership_number")
-            .or(`email.eq.${inductee.email},full_name.eq.${inductee.fullName}`)
-            .limit(1);
-
-          if (certRows && certRows.length > 0) {
-            verificationUrl = certRows[0].verification_url || generateVerificationUrl(certRows[0].verification_code);
-            membershipNumber = certRows[0].membership_number || membershipNumber;
-          }
-        }
-
-        if (!verificationUrl) {
-          // Skip if certificate is not yet issued/found
+        const resolvedCert = await findCertificateForInductee(inductee);
+        if (!resolvedCert) {
           failedCount++;
           continue;
         }
+        const { verificationUrl, membershipNumber } = resolvedCert;
 
         const sent = await sendHardcopyNotificationEmail({
           fullName: inductee.fullName,

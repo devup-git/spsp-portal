@@ -87,8 +87,8 @@ export default function Dashboard() {
                   <Card className="border-border shadow-sm">
                     <CardContent className="p-0">
                       <div className="divide-y divide-border max-h-64 overflow-y-auto">
-                        {((stats as any).byCohort && (stats as any).byCohort.length > 0) ? (
-                          (stats as any).byCohort.map((coh: any) => (
+                        {stats.byCohort && stats.byCohort.length > 0 ? (
+                          stats.byCohort.map((coh) => (
                             <div key={coh.cohort} className="flex justify-between items-center p-4">
                               <div>
                                 <span className="font-medium text-sm text-foreground block">{coh.cohort}</span>

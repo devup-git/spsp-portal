@@ -1,6 +1,6 @@
 import { Router, type IRouter } from "express";
 import { logger } from "../lib/logger";
-import { requireAuth } from "../middlewares/auth";
+import { requireAdmin } from "../middlewares/auth";
 import { publicFormRateLimiter } from "../middlewares/rateLimit";
 import {
   getHardcopyOrders,
@@ -98,10 +98,15 @@ router.post("/orders/hardcopy", publicFormRateLimiter, async (req, res): Promise
 });
 
 // GET /orders/hardcopy — Admin Listing
-router.get("/orders/hardcopy", requireAuth, async (req, res): Promise<void> => {
+router.get("/orders/hardcopy", requireAdmin, async (req, res): Promise<void> => {
   try {
-    const { status, search } = req.query;
-    let orders = await getHardcopyOrders();
+    const { status, search, includeDelivered } = req.query;
+    const allOrders = await getHardcopyOrders();
+    const showDelivered = includeDelivered === "true" || status === "delivered";
+
+    let orders = showDelivered
+      ? allOrders
+      : allOrders.filter((o) => o.dispatchStatus !== "delivered");
 
     if (status && status !== "all") {
       orders = orders.filter((o) => o.dispatchStatus === status);
@@ -121,10 +126,10 @@ router.get("/orders/hardcopy", requireAuth, async (req, res): Promise<void> => {
     res.json({
       orders,
       total: orders.length,
-      pendingCount: orders.filter((o) => o.dispatchStatus === "pending").length,
-      processingCount: orders.filter((o) => o.dispatchStatus === "processing").length,
-      dispatchedCount: orders.filter((o) => o.dispatchStatus === "dispatched").length,
-      deliveredCount: orders.filter((o) => o.dispatchStatus === "delivered").length,
+      pendingCount: allOrders.filter((o) => o.dispatchStatus === "pending").length,
+      processingCount: allOrders.filter((o) => o.dispatchStatus === "processing").length,
+      dispatchedCount: allOrders.filter((o) => o.dispatchStatus === "dispatched").length,
+      deliveredCount: allOrders.filter((o) => o.dispatchStatus === "delivered").length,
     });
   } catch (err: any) {
     logger.error({ err }, "Error fetching hardcopy orders");
@@ -133,7 +138,7 @@ router.get("/orders/hardcopy", requireAuth, async (req, res): Promise<void> => {
 });
 
 // PATCH /orders/hardcopy/:id — Admin Updates Order Dispatch Status
-router.patch("/orders/hardcopy/:id", requireAuth, async (req, res): Promise<void> => {
+router.patch("/orders/hardcopy/:id", requireAdmin, async (req, res): Promise<void> => {
   try {
     const rawId = req.params.id;
     const id = (Array.isArray(rawId) ? rawId[0] : rawId) as string;
@@ -145,29 +150,34 @@ router.patch("/orders/hardcopy/:id", requireAuth, async (req, res): Promise<void
       return;
     }
 
-    // Hard copy orders are permanently deleted when fulfilled / delivered
-    if (dispatchStatus === "delivered" || req.body.fulfillAndDelete === true) {
-      await deleteHardcopyOrder(id);
-      logger.info({ id, recipient: existing.recipientName }, "Hardcopy order fulfilled (delivered) and deleted from records");
-      res.json({
-        success: true,
-        message: `Order for ${existing.recipientName} marked as delivered (fulfilled) and permanently removed from dispatch records`,
-        fulfilled: true,
-        deleted: true,
-        orderId: id,
-      });
-      return;
-    }
-
     const updates: Partial<HardcopyOrder> = {};
-    if (dispatchStatus !== undefined) updates.dispatchStatus = dispatchStatus;
+    if (dispatchStatus !== undefined) {
+      updates.dispatchStatus = dispatchStatus;
+      if (dispatchStatus === "delivered") {
+        updates.fulfilledAt = existing.fulfilledAt || new Date().toISOString();
+      } else if (existing.dispatchStatus === "delivered") {
+        updates.fulfilledAt = null;
+      }
+    }
     if (courierName !== undefined) updates.courierName = courierName;
     if (trackingNumber !== undefined) updates.trackingNumber = trackingNumber;
     if (paymentStatus !== undefined) updates.paymentStatus = paymentStatus;
 
     const updated = await updateHardcopyOrder(id, updates);
 
-    res.json({ success: true, message: "Order updated successfully", order: updated });
+    if (updates.dispatchStatus === "delivered") {
+      logger.info({ id, recipient: existing.recipientName }, "Hardcopy order marked delivered and archived");
+    }
+
+    res.json({
+      success: true,
+      message:
+        updates.dispatchStatus === "delivered"
+          ? `Order for ${existing.recipientName} marked as delivered and moved to archive.`
+          : "Order updated successfully",
+      archived: updates.dispatchStatus === "delivered",
+      order: updated,
+    });
   } catch (err: any) {
     logger.error({ err }, "Error updating hardcopy order");
     res.status(500).json({ error: err.message || "Failed to update order" });
@@ -175,7 +185,7 @@ router.patch("/orders/hardcopy/:id", requireAuth, async (req, res): Promise<void
 });
 
 // DELETE /orders/hardcopy/:id — Admin Deletes Fulfilled or Stale Order
-router.delete("/orders/hardcopy/:id", requireAuth, async (req, res): Promise<void> => {
+router.delete("/orders/hardcopy/:id", requireAdmin, async (req, res): Promise<void> => {
   try {
     const rawId = req.params.id;
     const id = (Array.isArray(rawId) ? rawId[0] : rawId) as string;
@@ -195,11 +205,13 @@ router.delete("/orders/hardcopy/:id", requireAuth, async (req, res): Promise<voi
   }
 });
 
-// GET /orders/receipt/:filename — Stream Payment Receipt Image or PDF
-router.get("/orders/receipt/:filename", async (req, res): Promise<void> => {
+// GET /orders/receipt/:filename — Stream Payment Receipt Image or PDF (Admin Only)
+router.get("/orders/receipt/:filename", requireAdmin, async (req, res): Promise<void> => {
   try {
-    const rawFilename = req.params.filename;
-    if (!rawFilename || !/^[\w\-\.]+$/.test(rawFilename)) {
+    const rawFilename = Array.isArray(req.params.filename)
+      ? req.params.filename[0]
+      : String(req.params.filename || "");
+    if (!rawFilename || !/^[\w\-\.]+$/.test(rawFilename) || rawFilename.includes("..")) {
       res.status(400).json({ error: "Invalid receipt filename" });
       return;
     }
@@ -230,13 +242,18 @@ router.get("/orders/receipt/:filename", async (req, res): Promise<void> => {
   }
 });
 
-// GET /storage/certificates/*path — Catch-all for stored assets
-router.get("/storage/certificates/*path", async (req, res): Promise<void> => {
+// GET /storage/certificates/*path — Protected admin access for stored assets
+router.get("/storage/certificates/*path", requireAdmin, async (req, res): Promise<void> => {
   try {
     const rawPath = (req.params as any)?.path;
     const fullPath = Array.isArray(rawPath) ? rawPath.join("/") : (rawPath || "");
-    if (!fullPath) {
-      res.status(400).json({ error: "Missing file path" });
+    const allowedPrefix =
+      fullPath.startsWith("receipts/") ||
+      fullPath.startsWith("application-receipts/") ||
+      /^[\w\-]+\.pdf$/.test(fullPath);
+
+    if (!fullPath || fullPath.includes("..") || fullPath.includes("\\") || fullPath.startsWith("/") || !allowedPrefix) {
+      res.status(400).json({ error: "Invalid or forbidden file path" });
       return;
     }
 

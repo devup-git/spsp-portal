@@ -14,11 +14,11 @@ import {
   Calendar,
   User,
   Hash,
-  ArrowLeft,
   Building2,
   Search
 } from "lucide-react";
 import { PassportPhoto } from "@/components/PassportPhoto";
+import { PublicHeader } from "@/components/PublicHeader";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Badge } from "@/components/ui/badge";
@@ -194,23 +194,14 @@ export default function VerifyCertificate() {
       <SlidingTopBanner />
 
       {/* Header */}
-      <header className="bg-slate-900/90 backdrop-blur-md border-b border-slate-800 py-4 px-6 sticky top-0 z-50">
-        <div className="container mx-auto px-4 sm:px-6 lg:px-8 max-w-4xl flex items-center justify-between">
-          <Link href="/" className="flex items-center gap-3 hover:opacity-90 transition-opacity">
-            <img src={`${basePath}/logo.jpeg`} alt="SPSP" className="h-9 w-9 bg-white rounded-lg p-1 object-contain shadow" />
-            <div>
-              <h1 className="text-base font-bold tracking-tight text-white leading-tight font-serif">SPSP National Registry</h1>
-              <p className="text-amber-400 text-[10px] font-semibold uppercase tracking-wider">Official Credential Verification</p>
-            </div>
-          </Link>
-          <Button asChild variant="ghost" size="sm" className="text-slate-300 hover:text-white text-xs">
-            <Link href="/">
-              <ArrowLeft className="mr-1.5 h-3.5 w-3.5" />
-              Search Registry
-            </Link>
-          </Button>
-        </div>
-      </header>
+      <PublicHeader
+        variant="dark"
+        brandTitle="SPSP National Registry"
+        subtitle="Official Credential Verification"
+        backHref="/"
+        backLabel="Search Registry"
+        maxWidthClass="max-w-4xl"
+      />
 
       {/* Main Body */}
       <main className="flex-1 container mx-auto px-4 sm:px-6 lg:px-8 max-w-3xl py-10 sm:py-14 relative overflow-hidden">
@@ -542,11 +533,11 @@ export default function VerifyCertificate() {
                           </div>
                         </div>
 
-                        <DialogFooter className="p-4 bg-slate-900/95 border-t border-slate-800 flex items-center justify-end gap-2">
-                          <Button type="button" variant="ghost" onClick={() => setOrderModalOpen(false)} className="text-slate-400 hover:text-white">
+                        <DialogFooter className="p-4 bg-slate-900/95 border-t border-slate-800 flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2">
+                          <Button type="button" variant="ghost" onClick={() => setOrderModalOpen(false)} className="w-full sm:w-auto min-h-[44px] text-slate-400 hover:text-white">
                             Cancel
                           </Button>
-                          <Button type="submit" disabled={isSubmittingOrder} className="bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-bold shadow-lg">
+                          <Button type="submit" disabled={isSubmittingOrder} className="w-full sm:w-auto min-h-[44px] bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-bold shadow-lg">
                             {isSubmittingOrder ? "Submitting Order..." : "Confirm Framed Certificate Order"}
                           </Button>
                         </DialogFooter>

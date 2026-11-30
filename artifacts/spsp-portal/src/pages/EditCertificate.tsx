@@ -74,10 +74,10 @@ export default function EditCertificate() {
         admissionDate: cert.admissionDate || "",
         issueDate: cert.issueDate,
         expiryDate: cert.expiryDate || "",
-        photoUrl: (cert as any).photoUrl || "",
+        photoUrl: cert.photoUrl || "",
       });
-      if ((cert as any).photoUrl) {
-        const normalized = normalizeImageUrl((cert as any).photoUrl);
+      if (cert.photoUrl) {
+        const normalized = normalizeImageUrl(cert.photoUrl);
         setPhotoPreview(normalized);
       }
     }
@@ -130,7 +130,7 @@ export default function EditCertificate() {
         issueDate: values.issueDate,
         expiryDate: values.expiryDate || undefined,
         photoUrl: values.photoUrl || null,
-      } as any
+      }
     }, {
       onSuccess: async () => {
         if (sendUpdatedEmail && values.email) {

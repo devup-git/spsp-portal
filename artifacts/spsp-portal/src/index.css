@@ -194,8 +194,21 @@
   * {
     @apply border-border;
   }
+  html {
+    font-size: clamp(14px, 0.25vw + 13.2px, 16px);
+    overflow-x: clip;
+  }
   body {
     @apply font-sans antialiased bg-background text-foreground;
+    min-height: 100dvh;
+    overflow-x: clip;
+  }
+  @media (max-width: 640px) {
+    input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+    textarea,
+    select {
+      font-size: 16px;
+    }
   }
 }
 

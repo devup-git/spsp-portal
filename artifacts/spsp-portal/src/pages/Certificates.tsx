@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo } from "react";
 import { AdminLayout } from "@/components/AdminLayout";
-import { 
-  useListCertificates, 
+import {
+  useListCertificates,
   getListCertificatesQueryKey,
   useRevokeCertificate,
   useDeleteCertificate,
@@ -16,16 +16,16 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Badge } from "@/components/ui/badge";
 import { format } from "date-fns";
 import { Link } from "wouter";
-import { 
-  Search, 
-  Eye, 
-  Plus, 
-  MoreHorizontal, 
-  Download, 
-  Edit, 
-  Trash2, 
-  FileSpreadsheet, 
-  ShieldAlert, 
+import {
+  Search,
+  Eye,
+  Plus,
+  MoreHorizontal,
+  Download,
+  Edit,
+  Trash2,
+  FileSpreadsheet,
+  ShieldAlert,
   RefreshCw,
   Image as ImageIcon,
   CheckSquare,
@@ -34,9 +34,7 @@ import {
   Send,
   Mail,
   MessageCircle,
-  CheckCircle2,
-  Loader2,
-  Sparkles
+  CheckCircle2
 } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useQueryClient } from "@tanstack/react-query";
@@ -51,17 +49,19 @@ import {
   DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu";
 import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogDescription,
-  DialogFooter,
-} from "@/components/ui/dialog";
-import { Progress } from "@/components/ui/progress";
-import { Label } from "@/components/ui/label";
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Checkbox } from "@/components/ui/checkbox";
 import { TablePagination } from "@/components/TablePagination";
+import { BulkRegenerateDialog } from "@/components/certificates/BulkRegenerateDialog";
+import { DuplicateAuditDialog, type DuplicateAuditData } from "@/components/certificates/DuplicateAuditDialog";
 import * as XLSX from "xlsx";
 
 function getInitialCertificateParams() {
@@ -127,7 +127,7 @@ export default function Certificates() {
       scrollTimer = setTimeout(() => {
         try {
           sessionStorage.setItem("spsp_certificates_scrollY", String(window.scrollY || 0));
-        } catch {}
+        } catch { }
       }, 150);
     };
     window.addEventListener("scroll", onScroll, { passive: true });
@@ -145,7 +145,7 @@ export default function Certificates() {
       .then(d => {
         if (d?.cohorts) setCohorts(d.cohorts);
       })
-      .catch(() => {});
+      .catch(() => { });
   }, []);
 
   // Duplicate audit for multiple certificates detection
@@ -165,7 +165,7 @@ export default function Certificates() {
           setDuplicateAudit(d);
         }
       })
-      .catch(() => {});
+      .catch(() => { });
   };
 
   useEffect(() => {
@@ -185,13 +185,13 @@ export default function Certificates() {
 
   const { data, isLoading, refetch, isFetching } = useListCertificates({
     search: search || undefined,
-    status: status !== "all" ? (status as any) : undefined,
+    status: status === "active" || status === "revoked" || status === "expired" ? status : undefined,
     category: category !== "all" ? category : undefined,
+    cohort: cohort !== "all" ? cohort : undefined,
     sortBy: sortBy,
     page,
     limit: 25,
-    ...(cohort !== "all" ? { cohort } : {}),
-  } as any);
+  });
 
   // Auto-restore scroll position after data renders
   useEffect(() => {
@@ -205,7 +205,7 @@ export default function Certificates() {
               window.scrollTo({ top: y, behavior: "instant" });
             }
           }
-        } catch {}
+        } catch { }
       }, 70);
     }
   }, [data?.certificates, isLoading]);
@@ -216,6 +216,13 @@ export default function Certificates() {
   const deleteCert = useDeleteCertificate();
   const bulkRevoke = useBulkRevokeCertificates();
   const bulkDelete = useBulkDeleteCertificates();
+
+  type PendingConfirmAction =
+    | { kind: "bulk-revoke"; count: number }
+    | { kind: "bulk-delete"; count: number }
+    | { kind: "revoke-single"; cert: any }
+    | { kind: "delete-single"; cert: any };
+  const [pendingAction, setPendingAction] = useState<PendingConfirmAction | null>(null);
 
   // Bulk Regeneration States
   const [isRegenModalOpen, setIsRegenModalOpen] = useState(false);
@@ -471,7 +478,7 @@ export default function Certificates() {
 
   const pageIds = data?.certificates?.map(c => c.id) || [];
   const allSelectedOnPage = pageIds.length > 0 && pageIds.every(id => selectedIds.has(id));
-  
+
   const toggleSelectAll = () => {
     const next = new Set(selectedIds);
     if (allSelectedOnPage) {
@@ -485,39 +492,13 @@ export default function Certificates() {
   const handleBulkRevoke = () => {
     const count = selectedIds.size;
     if (count === 0) return;
-
-    if (confirm(`Are you sure you want to revoke ${count} selected certificates? Their online verification status will become invalid.`)) {
-      bulkRevoke.mutate({ data: { ids: Array.from(selectedIds) } }, {
-        onSuccess: (res) => {
-          toast({ title: `Successfully revoked ${res.succeededCount} certificates.` });
-          setSelectedIds(new Set());
-          queryClient.invalidateQueries({ queryKey: getListCertificatesQueryKey() });
-          queryClient.invalidateQueries({ queryKey: getGetCertificateStatsQueryKey() });
-        },
-        onError: (err: any) => {
-          toast({ title: err?.message || "Failed to bulk revoke", variant: "destructive" });
-        }
-      });
-    }
+    setPendingAction({ kind: "bulk-revoke", count });
   };
 
   const handleBulkDelete = () => {
     const count = selectedIds.size;
     if (count === 0) return;
-
-    if (confirm(`CAUTION: Are you sure you want to PERMANENTLY DELETE ${count} selected certificates? This will completely erase them and purge any stored PDF files. This action cannot be undone.`)) {
-      bulkDelete.mutate({ data: { ids: Array.from(selectedIds) } }, {
-        onSuccess: (res) => {
-          toast({ title: `Permanently deleted ${res.succeededCount} certificates.` });
-          setSelectedIds(new Set());
-          queryClient.invalidateQueries({ queryKey: getListCertificatesQueryKey() });
-          queryClient.invalidateQueries({ queryKey: getGetCertificateStatsQueryKey() });
-        },
-        onError: (err: any) => {
-          toast({ title: err?.message || "Failed to bulk delete", variant: "destructive" });
-        }
-      });
-    }
+    setPendingAction({ kind: "bulk-delete", count });
   };
 
   const handleExportSelected = () => {
@@ -563,7 +544,7 @@ export default function Certificates() {
   const handleRegenerateSingle = async (cert: any) => {
     toast({ title: `Regenerating PDF for ${cert.fullName}...` });
     try {
-      const res = await fetch(`/api/certificates/${cert.id}/regenerate`, { method: "POST" });
+      const res = await authFetch(`/api/certificates/${cert.id}/regenerate`, { method: "POST" });
       if (res.ok) {
         toast({ title: "PDF regenerated with latest template!" });
         queryClient.invalidateQueries({ queryKey: getListCertificatesQueryKey() });
@@ -576,32 +557,85 @@ export default function Certificates() {
   };
 
   const handleRevokeSingle = (cert: any) => {
-    if (confirm(`Revoke certificate for ${cert.fullName} (${cert.membershipNumber})?`)) {
-      revokeCert.mutate({ id: cert.id }, {
-        onSuccess: () => {
-          toast({ title: "Certificate revoked successfully" });
-          queryClient.invalidateQueries({ queryKey: getListCertificatesQueryKey() });
-          queryClient.invalidateQueries({ queryKey: getGetCertificateStatsQueryKey() });
-        },
-        onError: () => {
-          toast({ title: "Failed to revoke certificate", variant: "destructive" });
-        }
-      });
-    }
+    setPendingAction({ kind: "revoke-single", cert });
   };
 
   const handleDeleteSingle = (cert: any) => {
-    if (confirm(`Permanently delete certificate for ${cert.fullName} (${cert.membershipNumber})? Action cannot be undone.`)) {
-      deleteCert.mutate({ id: cert.id }, {
-        onSuccess: () => {
-          toast({ title: "Certificate deleted permanently" });
-          queryClient.invalidateQueries({ queryKey: getListCertificatesQueryKey() });
-          queryClient.invalidateQueries({ queryKey: getGetCertificateStatsQueryKey() });
+    setPendingAction({ kind: "delete-single", cert });
+  };
+
+  const executePendingAction = () => {
+    if (!pendingAction) return;
+    const action = pendingAction;
+    setPendingAction(null);
+
+    if (action.kind === "bulk-revoke") {
+      bulkRevoke.mutate(
+        { data: { ids: Array.from(selectedIds) } },
+        {
+          onSuccess: (res) => {
+            toast({ title: `Successfully revoked ${res.succeededCount} certificates.` });
+            setSelectedIds(new Set());
+            queryClient.invalidateQueries({ queryKey: getListCertificatesQueryKey() });
+            queryClient.invalidateQueries({ queryKey: getGetCertificateStatsQueryKey() });
+          },
+          onError: (err: any) => {
+            toast({ title: err?.message || "Failed to bulk revoke", variant: "destructive" });
+          },
         },
-        onError: (err: any) => {
-          toast({ title: err?.message || "Failed to delete", variant: "destructive" });
-        }
-      });
+      );
+      return;
+    }
+
+    if (action.kind === "bulk-delete") {
+      bulkDelete.mutate(
+        { data: { ids: Array.from(selectedIds) } },
+        {
+          onSuccess: (res) => {
+            toast({ title: `Permanently deleted ${res.succeededCount} certificates.` });
+            setSelectedIds(new Set());
+            queryClient.invalidateQueries({ queryKey: getListCertificatesQueryKey() });
+            queryClient.invalidateQueries({ queryKey: getGetCertificateStatsQueryKey() });
+          },
+          onError: (err: any) => {
+            toast({ title: err?.message || "Failed to bulk delete", variant: "destructive" });
+          },
+        },
+      );
+      return;
+    }
+
+    if (action.kind === "revoke-single") {
+      revokeCert.mutate(
+        { id: action.cert.id },
+        {
+          onSuccess: () => {
+            toast({ title: "Certificate revoked successfully" });
+            queryClient.invalidateQueries({ queryKey: getListCertificatesQueryKey() });
+            queryClient.invalidateQueries({ queryKey: getGetCertificateStatsQueryKey() });
+          },
+          onError: () => {
+            toast({ title: "Failed to revoke certificate", variant: "destructive" });
+          },
+        },
+      );
+      return;
+    }
+
+    if (action.kind === "delete-single") {
+      deleteCert.mutate(
+        { id: action.cert.id },
+        {
+          onSuccess: () => {
+            toast({ title: "Certificate deleted permanently" });
+            queryClient.invalidateQueries({ queryKey: getListCertificatesQueryKey() });
+            queryClient.invalidateQueries({ queryKey: getGetCertificateStatsQueryKey() });
+          },
+          onError: (err: any) => {
+            toast({ title: err?.message || "Failed to delete", variant: "destructive" });
+          },
+        },
+      );
     }
   };
 
@@ -663,7 +697,7 @@ export default function Certificates() {
 
     const cleanDigits = (cert.phone || "").replace(/[^0-9]/g, "");
     const normalizedPhone = cleanDigits.startsWith("0") ? `234${cleanDigits.slice(1)}` : cleanDigits;
-    const waUrl = normalizedPhone 
+    const waUrl = normalizedPhone
       ? `https://api.whatsapp.com/send?phone=${normalizedPhone}&text=${encodeURIComponent(message)}`
       : `https://api.whatsapp.com/send?text=${encodeURIComponent(message)}`;
     window.open(waUrl, "_blank");
@@ -691,10 +725,10 @@ export default function Certificates() {
       <div className="space-y-6">
         <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
           <div>
-            <h1 className="text-3xl font-bold text-foreground">Certificates Registry</h1>
-            <p className="text-muted-foreground mt-1">Manage, search, edit membership numbers, and bulk process official credentials.</p>
+            <h1 className="text-2xl sm:text-3xl font-bold text-foreground">Certificates Registry</h1>
+            <p className="text-sm text-muted-foreground mt-1">Manage, search, edit membership numbers, and bulk process official credentials.</p>
           </div>
-          <div className="flex items-center gap-2.5 flex-wrap">
+          <div className="flex items-center gap-2.5 flex-wrap w-full sm:w-auto">
             <Button
               variant="outline"
               onClick={() => handleOpenRegenModal(selectedIds.size > 0 ? "selected" : "category")}
@@ -856,7 +890,7 @@ export default function Certificates() {
 
         {/* Bulk Actions Floating Bar */}
         {selectedIds.size > 0 && (
-          <div className="bg-slate-900 text-white rounded-xl px-5 py-3.5 flex items-center justify-between shadow-lg animate-in fade-in slide-in-from-top-2 duration-200">
+          <div className="bg-slate-900 text-white rounded-xl px-4 sm:px-5 py-3.5 flex flex-col md:flex-row items-start md:items-center justify-between gap-3 shadow-lg animate-in fade-in slide-in-from-top-2 duration-200">
             <div className="flex items-center gap-3 text-sm font-semibold">
               <CheckSquare className="h-5 w-5 text-amber-400" />
               <span>{selectedIds.size} certificate{selectedIds.size > 1 ? "s" : ""} selected</span>
@@ -952,7 +986,7 @@ export default function Certificates() {
                         <TableCell className="font-medium text-foreground">
                           <div className="flex items-center gap-3">
                             <PassportPhoto
-                              src={(cert as any).photoUrl}
+                              src={cert.photoUrl}
                               alt={cert.fullName}
                               className="h-9 w-9 rounded-full object-cover border border-slate-300 shadow-sm shrink-0"
                               fallbackInitials={cert.fullName.charAt(0)}
@@ -985,7 +1019,7 @@ export default function Certificates() {
                                 <div className="text-xs text-muted-foreground flex items-center gap-2 flex-wrap">
                                   <span>{cert.email}</span>
                                   <span className="text-slate-300">•</span>
-                                  {(cert as any).emailSent ? (
+                                  {cert.emailSent ? (
                                     <span className="inline-flex items-center gap-1 text-[10px] text-emerald-700 font-medium bg-emerald-50 border border-emerald-200 rounded px-1.5 py-0.5">
                                       <CheckCircle2 className="h-2.5 w-2.5 text-emerald-600 shrink-0" /> Email: Dispatched
                                     </span>
@@ -1013,14 +1047,14 @@ export default function Certificates() {
                           <div className="font-medium text-foreground">
                             {cert.issueDate ? format(new Date(cert.issueDate), "MMM d, yyyy") : "-"}
                           </div>
-                          {(cert as any).cohort && (
+                          {cert.cohort && (
                             <Badge variant="outline" className="text-[10px] text-amber-800 bg-amber-50/70 border-amber-200 mt-1 max-w-[180px] truncate block">
-                              {(cert as any).cohort}
+                              {cert.cohort}
                             </Badge>
                           )}
                         </TableCell>
                         <TableCell>
-                          <Badge 
+                          <Badge
                             variant={cert.status === 'active' ? 'default' : cert.status === 'revoked' ? 'destructive' : 'secondary'}
                             className={`text-xs w-fit ${cert.status === 'active' ? "bg-emerald-100 text-emerald-800 hover:bg-emerald-100 border border-emerald-200" : ""}`}
                           >
@@ -1131,7 +1165,7 @@ export default function Certificates() {
                           />
                         </div>
                         <PassportPhoto
-                          src={(cert as any).photoUrl}
+                          src={cert.photoUrl}
                           alt={cert.fullName}
                           className="h-10 w-10 rounded-full object-cover border border-slate-300 shadow-sm shrink-0 mt-0.5"
                           fallbackInitials={cert.fullName.charAt(0)}
@@ -1151,9 +1185,8 @@ export default function Certificates() {
 
                       <Badge
                         variant={cert.status === "active" ? "default" : cert.status === "revoked" ? "destructive" : "secondary"}
-                        className={`text-[10px] shrink-0 font-semibold px-2 py-0.5 ${
-                          cert.status === "active" ? "bg-emerald-100 text-emerald-800 hover:bg-emerald-100 border border-emerald-200" : ""
-                        }`}
+                        className={`text-[10px] shrink-0 font-semibold px-2 py-0.5 ${cert.status === "active" ? "bg-emerald-100 text-emerald-800 hover:bg-emerald-100 border border-emerald-200" : ""
+                          }`}
                       >
                         {cert.status.toUpperCase()}
                       </Badge>
@@ -1169,9 +1202,9 @@ export default function Certificates() {
                           Issued: {format(new Date(cert.issueDate), "MMM d, yyyy")}
                         </span>
                       )}
-                      {(cert as any).cohort && (
+                      {cert.cohort && (
                         <Badge variant="outline" className="text-[10px] text-amber-800 bg-amber-50/70 border-amber-200 truncate max-w-[200px]">
-                          {(cert as any).cohort}
+                          {cert.cohort}
                         </Badge>
                       )}
                       {dupCount > 1 && (
@@ -1190,7 +1223,7 @@ export default function Certificates() {
                     {cert.email ? (
                       <div className="text-xs text-muted-foreground flex items-center justify-between gap-2 pt-1 border-t border-slate-100">
                         <span className="truncate max-w-[190px]">{cert.email}</span>
-                        {(cert as any).emailSent ? (
+                        {cert.emailSent ? (
                           <span className="inline-flex items-center gap-1 text-[10px] text-emerald-700 font-medium bg-emerald-50 border border-emerald-200 rounded px-1.5 py-0.5 shrink-0">
                             <CheckCircle2 className="h-2.5 w-2.5 text-emerald-600" /> Dispatched
                           </span>
@@ -1296,271 +1329,72 @@ export default function Certificates() {
         </div>
       </div>
 
-      {/* Bulk Regeneration Dialog */}
-      <Dialog open={isRegenModalOpen} onOpenChange={(open) => { if (!isRegenerating) setIsRegenModalOpen(open); }}>
-        <DialogContent className="sm:max-w-[540px]">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2 text-xl">
-              <RefreshCw className={`h-5 w-5 text-indigo-600 ${isRegenerating ? "animate-spin" : ""}`} />
-              Bulk Regenerate Certificates
-            </DialogTitle>
-            <DialogDescription>
-              Re-render and upload official high-resolution vector PDFs with calibrated templates, typography, and QR verification codes.
-            </DialogDescription>
-          </DialogHeader>
+      <BulkRegenerateDialog
+        open={isRegenModalOpen}
+        onOpenChange={setIsRegenModalOpen}
+        selectedCount={selectedIds.size}
+        regenScope={regenScope}
+        onRegenScopeChange={setRegenScope}
+        regenCategory={regenCategory}
+        onRegenCategoryChange={setRegenCategory}
+        isRegenerating={isRegenerating}
+        regenProgress={regenProgress}
+        regenResult={regenResult}
+        onExecute={handleExecuteBulkRegenerate}
+        onDone={() => {
+          setIsRegenModalOpen(false);
+          setRegenResult(null);
+          setSelectedIds(new Set());
+        }}
+      />
 
-          {!isRegenerating && !regenResult && (
-            <div className="space-y-4 py-3">
-              <div className="space-y-2">
-                <Label className="text-xs font-semibold text-slate-700 uppercase tracking-wider">Regeneration Target</Label>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setRegenScope("selected")}
-                    disabled={selectedIds.size === 0}
-                    className={`p-3 rounded-lg border text-left transition-all ${
-                      regenScope === "selected"
-                        ? "border-indigo-600 bg-indigo-50/70 ring-2 ring-indigo-600/20 text-indigo-950 font-medium"
-                        : selectedIds.size === 0
-                        ? "border-slate-200 bg-slate-50 text-slate-400 cursor-not-allowed"
-                        : "border-slate-200 hover:border-slate-300 text-slate-700"
-                    }`}
-                  >
-                    <div className="font-semibold text-sm">Selected Records</div>
-                    <div className="text-xs text-slate-500 mt-0.5">
-                      {selectedIds.size > 0 ? `${selectedIds.size} certificate(s) checked` : "No items selected"}
-                    </div>
-                  </button>
+      <DuplicateAuditDialog
+        open={isDuplicateModalOpen}
+        onOpenChange={setIsDuplicateModalOpen}
+        duplicateAudit={duplicateAudit as DuplicateAuditData | null}
+        isResolvingDuplicates={isResolvingDuplicates}
+        onResolveGroup={handleResolveGroup}
+        onResolveAllGroups={handleResolveAllGroups}
+      />
 
-                  <button
-                    type="button"
-                    onClick={() => setRegenScope("category")}
-                    className={`p-3 rounded-lg border text-left transition-all ${
-                      regenScope === "category"
-                        ? "border-indigo-600 bg-indigo-50/70 ring-2 ring-indigo-600/20 text-indigo-950 font-medium"
-                        : "border-slate-200 hover:border-slate-300 text-slate-700"
-                    }`}
-                  >
-                    <div className="font-semibold text-sm">By Category</div>
-                    <div className="text-xs text-slate-500 mt-0.5">Regenerate category roster</div>
-                  </button>
-                </div>
-              </div>
-
-              {regenScope === "category" && (
-                <div className="space-y-1.5 animate-in fade-in duration-200">
-                  <Label className="text-xs font-semibold text-slate-700">Select Membership Category</Label>
-                  <Select value={regenCategory} onValueChange={setRegenCategory}>
-                    <SelectTrigger>
-                      <SelectValue placeholder="Select category" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">All Membership Categories</SelectItem>
-                      <SelectItem value="Full Member">Full Member</SelectItem>
-                      <SelectItem value="Fellow">Fellow</SelectItem>
-                      <SelectItem value="Associate Member">Associate Member</SelectItem>
-                      <SelectItem value="Student Member">Student Member</SelectItem>
-                      <SelectItem value="Honorary Fellow">Honorary Fellow</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-              )}
-
-              <div className="rounded-lg bg-indigo-50/60 border border-indigo-100 p-3.5 text-xs text-indigo-900 space-y-1">
-                <div className="font-semibold flex items-center gap-1.5 text-indigo-700">
-                  <Sparkles className="h-3.5 w-3.5" />
-                  Automated Cloud Synchronization
-                </div>
-                <p className="text-slate-600 leading-relaxed">
-                  Fresh vector PDFs will be generated and synchronized directly with cloud storage. Any existing physical links, member downloads, and QR verification codes remain valid and will serve the updated layout immediately.
-                </p>
-              </div>
-            </div>
-          )}
-
-          {isRegenerating && (
-            <div className="space-y-4 py-6">
-              <div className="flex items-center justify-between text-sm">
-                <span className="font-medium text-slate-700">{regenProgress.statusText}</span>
-                <span className="font-semibold text-indigo-600">
-                  {regenProgress.total > 0
-                    ? `${Math.round((regenProgress.current / regenProgress.total) * 100)}%`
-                    : "0%"}
-                </span>
-              </div>
-              <Progress
-                value={regenProgress.total > 0 ? (regenProgress.current / regenProgress.total) * 100 : 0}
-                className="h-2.5 bg-indigo-100"
-              />
-              <div className="flex items-center justify-between text-xs text-slate-500 pt-1">
-                <div>Completed: <span className="font-semibold text-slate-900">{regenProgress.current}</span> / {regenProgress.total}</div>
-                <div className="flex items-center gap-3">
-                  <span className="text-emerald-600 font-medium">✓ {regenProgress.succeeded} ok</span>
-                  {regenProgress.failed > 0 && (
-                    <span className="text-rose-600 font-medium">✕ {regenProgress.failed} failed</span>
-                  )}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {regenResult && (
-            <div className="space-y-4 py-4">
-              <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-4 text-center">
-                <CheckCircle2 className="h-10 w-10 text-emerald-600 mx-auto mb-2" />
-                <div className="text-base font-bold text-emerald-950">Bulk Regeneration Completed</div>
-                <p className="text-xs text-emerald-800 mt-1">
-                  Successfully updated <span className="font-bold">{regenResult.succeeded}</span> certificate PDFs.
-                </p>
-              </div>
-
-              {regenResult.failed > 0 && (
-                <div className="rounded-lg bg-rose-50 border border-rose-200 p-3 text-xs text-rose-800 space-y-1">
-                  <div className="font-bold flex items-center gap-1 text-rose-700">
-                    <AlertTriangle className="h-3.5 w-3.5" />
-                    {regenResult.failed} Certificate(s) Failed
-                  </div>
-                  <div className="max-h-24 overflow-y-auto space-y-0.5">
-                    {regenResult.failures.map((f, i) => (
-                      <div key={i} className="truncate">• {f.fullName}: {f.error}</div>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-
-          <DialogFooter>
-            {!isRegenerating && !regenResult && (
-              <>
-                <Button variant="outline" onClick={() => setIsRegenModalOpen(false)}>
-                  Cancel
-                </Button>
-                <Button
-                  onClick={handleExecuteBulkRegenerate}
-                  className="bg-indigo-600 hover:bg-indigo-700 text-white gap-1.5"
-                >
-                  <RefreshCw className="h-4 w-4" />
-                  Start Regeneration
-                </Button>
-              </>
-            )}
-            {isRegenerating && (
-              <Button disabled className="w-full bg-indigo-600 text-white">
-                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                Regenerating PDFs in background...
-              </Button>
-            )}
-            {regenResult && (
-              <Button
-                onClick={() => {
-                  setIsRegenModalOpen(false);
-                  setRegenResult(null);
-                  setSelectedIds(new Set());
-                }}
-                className="w-full bg-slate-900 hover:bg-slate-800 text-white"
-              >
-                Done
-              </Button>
-            )}
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* Duplicate Audit & Resolution Dialog */}
-      <Dialog open={isDuplicateModalOpen} onOpenChange={setIsDuplicateModalOpen}>
-        <DialogContent className="max-w-4xl max-h-[85vh] overflow-y-auto p-6">
-          <DialogHeader>
-            <DialogTitle className="text-xl font-bold flex items-center gap-2 text-amber-900">
-              <AlertTriangle className="h-5 w-5 text-amber-600" />
-              Flagged Certificates with Multiple Numbers ({duplicateAudit?.totalDuplicateGroups || 0})
-            </DialogTitle>
-            <DialogDescription>
-              The following members possess more than one active certificate in the National Registry database. Use <strong>"Resolve: Keep Latest"</strong> to automatically revoke the older certificate(s) and transmit the latest certificate with the official supersedes apology message.
-            </DialogDescription>
-          </DialogHeader>
-
-          <div className="py-3 space-y-4">
-            {duplicateAudit && duplicateAudit.groups.length > 0 ? (
-              <div className="space-y-4">
-                <div className="flex items-center justify-between bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-900">
-                  <span>Total Affected Records: <strong>{duplicateAudit.totalAffectedCertificates}</strong> across <strong>{duplicateAudit.totalDuplicateGroups}</strong> member name(s).</span>
-                  <Button
-                    size="sm"
-                    onClick={handleResolveAllGroups}
-                    disabled={isResolvingDuplicates}
-                    className="bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs h-8"
-                  >
-                    {isResolvingDuplicates ? "Resolving..." : "Resolve All Duplicates"}
-                  </Button>
-                </div>
-
-                <div className="divide-y divide-slate-200 border border-slate-200 rounded-xl overflow-hidden bg-white">
-                  {duplicateAudit.groups.map((group, idx) => (
-                    <div key={idx} className="p-4 space-y-3">
-                      <div className="flex items-center justify-between">
-                        <div className="font-bold text-sm text-slate-900 capitalize">
-                          {group.certificates[0]?.fullName || group.normalizedName}
-                          <Badge variant="outline" className="ml-2 text-xs">
-                            {group.count} certificates
-                          </Badge>
-                        </div>
-                        <Button
-                          size="sm"
-                          onClick={() => handleResolveGroup(group)}
-                          className="h-8 text-xs font-semibold bg-emerald-700 hover:bg-emerald-800 text-white"
-                        >
-                          Resolve: Keep Latest
-                        </Button>
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
-                        {group.certificates.map((c: any) => {
-                          const isRecommended = c.id === group.recommendedKeepId;
-                          return (
-                            <div
-                              key={c.id}
-                              className={`p-3 rounded-lg border text-xs space-y-1 ${
-                                isRecommended
-                                  ? "border-emerald-300 bg-emerald-50/50"
-                                  : "border-slate-200 bg-slate-50"
-                              }`}
-                            >
-                              <div className="flex items-center justify-between">
-                                <span className="font-mono font-bold">{c.membershipNumber}</span>
-                                {isRecommended && (
-                                  <Badge className="bg-emerald-600 text-white text-[10px] py-0">Keep Latest</Badge>
-                                )}
-                              </div>
-                              <div className="text-muted-foreground">{c.membershipCategory}</div>
-                              <div className="text-[11px] text-slate-500">
-                                Issued: {c.issueDate || "N/A"}
-                              </div>
-                              <div className="text-[11px] font-mono text-slate-400">
-                                Code: {c.verificationCode}
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            ) : (
-              <div className="p-8 text-center text-muted-foreground text-sm">
-                No active duplicate certificate groups detected. Registry is consistent.
-              </div>
-            )}
-          </div>
-
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setIsDuplicateModalOpen(false)}>
-              Close
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {/* Revoke / Delete Confirmation AlertDialog */}
+      <AlertDialog open={Boolean(pendingAction)} onOpenChange={(open) => !open && setPendingAction(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {pendingAction?.kind === "bulk-revoke"
+                ? `Revoke ${pendingAction.count} Selected Certificates?`
+                : pendingAction?.kind === "bulk-delete"
+                  ? `Permanently Delete ${pendingAction.count} Selected Certificates?`
+                  : pendingAction?.kind === "revoke-single"
+                    ? `Revoke Certificate for ${pendingAction.cert.fullName}?`
+                    : pendingAction?.kind === "delete-single"
+                      ? `Delete Certificate for ${pendingAction.cert.fullName}?`
+                      : "Confirm Action"}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {pendingAction?.kind === "bulk-revoke" || pendingAction?.kind === "revoke-single"
+                ? "Their online verification status will become invalid until reinstated."
+                : "This will permanently erase the record(s) and purge any stored PDF files. This action cannot be undone."}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={executePendingAction}
+              className={
+                pendingAction?.kind === "bulk-delete" || pendingAction?.kind === "delete-single"
+                  ? "bg-red-600 hover:bg-red-700 text-white"
+                  : "bg-amber-600 hover:bg-amber-700 text-white"
+              }
+            >
+              {pendingAction?.kind === "bulk-revoke" || pendingAction?.kind === "revoke-single"
+                ? "Revoke"
+                : "Delete Permanently"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </AdminLayout>
   );
 }

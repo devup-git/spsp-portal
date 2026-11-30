@@ -1,6 +1,6 @@
 import { Link, useLocation } from "wouter";
 import { useClerk, useUser } from "@/components/SupabaseAuthProvider";
-import { LayoutDashboard, FileText, PlusCircle, LogOut, Globe, Upload, UserCheck, Package, GraduationCap, ClipboardList } from "lucide-react";
+import { LayoutDashboard, FileText, PlusCircle, LogOut, Globe, Upload, UserCheck, UserPlus, Package, GraduationCap, ClipboardList } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 const basePath = import.meta.env.BASE_URL.replace(/\/$/, "");
@@ -10,6 +10,7 @@ export const NAV_ITEMS = [
   { href: "/admin/certificates", label: "Certificates", icon: FileText },
   { href: "/admin/certificates/new", label: "Generate New", icon: PlusCircle },
   { href: "/admin/certificates/bulk", label: "Bulk Generate", icon: Upload },
+  { href: "/admin/applications", label: "Applications", icon: UserPlus },
   { href: "/admin/inductees", label: "Inductee Approvals", icon: UserCheck },
   { href: "/admin/orders", label: "Hardcopy Orders", icon: Package },
   { href: "/admin/conference/participants", label: "Conference Roster", icon: GraduationCap },

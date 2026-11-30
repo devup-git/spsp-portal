@@ -1,12 +1,12 @@
 import { Router } from "express";
 import { supabase } from "../lib/supabase";
 import { logger } from "../lib/logger";
-import { requireAuth } from "../middlewares/auth";
+import { requireAdmin } from "../middlewares/auth";
 
 const router = Router();
 
 // ── GET /storage/stats — Real-time storage stats and breakdown ────────────────
-router.get("/storage/stats", requireAuth, async (_req, res): Promise<void> => {
+router.get("/storage/stats", requireAdmin, async (_req, res): Promise<void> => {
   try {
     const { data: buckets, error: bErr } = await supabase.storage.listBuckets();
     if (bErr) throw bErr;
@@ -77,7 +77,7 @@ router.get("/storage/stats", requireAuth, async (_req, res): Promise<void> => {
 });
 
 // ── POST /storage/clean-redundant-pdfs — Purge cached static PDFs ────────────
-router.post("/storage/clean-redundant-pdfs", requireAuth, async (_req, res): Promise<void> => {
+router.post("/storage/clean-redundant-pdfs", requireAdmin, async (_req, res): Promise<void> => {
   try {
     const { data: files, error } = await supabase.storage.from("certificates").list("", {
       limit: 1000,

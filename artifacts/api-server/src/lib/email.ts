@@ -659,3 +659,293 @@ https://spsp.org.ng
   }
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// PROSPECTIVE MEMBER APPLICATION — CONFIRMATION & TRAINING/INDUCTION EMAILS
+// ─────────────────────────────────────────────────────────────────────────────
+
+export interface MembershipApplicationConfirmationParams {
+  applicationId: string;
+  fullName: string;
+  email: string;
+  membershipCategory: string;
+  amountPaid: number;
+  paymentReference?: string | null;
+}
+
+export async function sendMembershipApplicationConfirmationEmail(
+  params: MembershipApplicationConfirmationParams,
+): Promise<boolean> {
+  const { applicationId, fullName, email, membershipCategory, amountPaid, paymentReference } = params;
+
+  if (!email || !email.includes("@")) {
+    logger.warn({ email, fullName }, "Invalid email address for membership application confirmation");
+    return false;
+  }
+
+  const formattedAmount = `₦${amountPaid.toLocaleString()}`;
+  const subject = `SPSP Membership Application Received — ${fullName} (${membershipCategory})`;
+
+  const textBody = `
+Dear ${fullName},
+
+Thank you for your interest in joining the Society for Peace Studies and Practice (SPSP).
+
+This email confirms that the SPSP National Secretariat has received your prospective membership registration under the ${membershipCategory} category along with your uploaded payment evidence (${formattedAmount}).
+
+Application Summary:
+• Reference ID: ${applicationId}
+• Applicant Name: ${fullName}
+• Applied Category: ${membershipCategory}
+• Fee Tier: ${formattedAmount}
+${paymentReference ? `• Payment Reference: ${paymentReference}\n` : ""}
+What Happens Next:
+1. Payment Verification: Our Secretariat finance desk will review and verify your uploaded payment slip.
+2. Pre-Induction Training Notification: Once verified, you will receive an official notification email with the date, schedule, and access details for the mandatory SPSP pre-induction training.
+3. Next Batch Induction: Upon completing your training, you will be inducted in the next SPSP National Induction batch and issued your official membership number and certificate.
+
+If you have any questions or need to provide additional documentation, please contact the National Secretariat at info@spsp.org.ng and quote Reference ID ${applicationId}.
+
+Warm regards,
+
+John Tor Tsuwa, PhD, fspsp
+Secretary General
+Society for Peace Studies and Practice (SPSP)
+https://spsp.org.ng
+  `.trim();
+
+  const htmlBody = `
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #1e293b; max-width: 620px; margin: 0 auto; line-height: 1.6; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden; background-color: #ffffff;">
+      <div style="background: linear-gradient(135deg, #071e50 0%, #0d3b82 100%); padding: 28px 24px; text-align: center; color: white;">
+        <div style="font-size: 12px; font-weight: 700; letter-spacing: 2px; text-transform: uppercase; color: #f59e0b; margin-bottom: 6px;">
+          MEMBERSHIP APPLICATION ACKNOWLEDGMENT
+        </div>
+        <div style="font-size: 20px; font-weight: 800;">Society for Peace Studies and Practice</div>
+        <div style="font-size: 12px; opacity: 0.85; margin-top: 4px;">National Secretariat • Membership &amp; Induction Division</div>
+      </div>
+
+      <div style="padding: 28px 24px;">
+        <p style="font-size: 15px; margin-top: 0;">Dear <strong>${fullName}</strong>,</p>
+        <p style="font-size: 14px; color: #334155;">
+          Thank you for expressing your interest in becoming a member of the <strong>Society for Peace Studies and Practice (SPSP)</strong>. We confirm receipt of your registration form and uploaded payment evidence.
+        </p>
+
+        <div style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 16px; margin: 20px 0;">
+          <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
+            <tr>
+              <td style="padding: 5px 0; color: #64748b; width: 40%;">Application Reference:</td>
+              <td style="padding: 5px 0; font-family: monospace; font-weight: 700; color: #071e50;">${applicationId}</td>
+            </tr>
+            <tr>
+              <td style="padding: 5px 0; color: #64748b;">Membership Category:</td>
+              <td style="padding: 5px 0; font-weight: 600; color: #071e50;">${membershipCategory}</td>
+            </tr>
+            <tr>
+              <td style="padding: 5px 0; color: #64748b;">Fee Schedule:</td>
+              <td style="padding: 5px 0; font-weight: 700; color: #047857;">${formattedAmount}</td>
+            </tr>
+            ${paymentReference ? `
+            <tr>
+              <td style="padding: 5px 0; color: #64748b;">Payment Reference:</td>
+              <td style="padding: 5px 0; font-family: monospace; color: #334155;">${paymentReference}</td>
+            </tr>` : ""}
+            <tr>
+              <td style="padding: 5px 0; color: #64748b;">Payment Evidence:</td>
+              <td style="padding: 5px 0; font-weight: 600; color: #047857;">Uploaded (Pending Verification)</td>
+            </tr>
+          </table>
+        </div>
+
+        <div style="background-color: #fffbeb; border: 1px solid #fde68a; border-radius: 8px; padding: 16px; margin: 20px 0;">
+          <p style="font-size: 13px; font-weight: 700; color: #92400e; margin: 0 0 8px 0;">
+            What Happens Next: Training &amp; Next Batch Induction
+          </p>
+          <ol style="font-size: 13px; color: #78350f; margin: 0; padding-left: 18px; line-height: 1.6;">
+            <li><strong>Payment Verification:</strong> The Secretariat reviews and confirms your uploaded transfer evidence.</li>
+            <li><strong>Training Notification:</strong> You will be notified via email with the schedule and details for your mandatory pre-induction training.</li>
+            <li><strong>Next Batch Induction:</strong> Following training completion, you will be scheduled for official induction in the next SPSP cohort.</li>
+          </ol>
+        </div>
+
+        <p style="font-size: 13px; color: #475569;">
+          For inquiries, please contact <a href="mailto:info@spsp.org.ng" style="color: #071e50;">info@spsp.org.ng</a> with your Application Reference ID.
+        </p>
+
+        <hr style="border: 0; border-top: 1px solid #f1f5f9; margin: 24px 0;" />
+        <p style="font-size: 15px; font-weight: 700; margin: 0; color: #071e50;">John Tor Tsuwa, PhD, fspsp</p>
+        <p style="font-size: 13px; margin: 2px 0 0 0; color: #64748b;">Secretary General • Society for Peace Studies and Practice (SPSP)</p>
+      </div>
+    </div>
+  `;
+
+  const smtpFrom = process.env.SMTP_FROM || `"Society for Peace Studies and Practice (SPSP)" <certificates@spsp.org.ng>`;
+  const transporter = getTransporter();
+
+  if (!transporter) {
+    logger.info("==================================== MOCK APPLICATION CONFIRMATION EMAIL ====================================");
+    logger.info(`To: ${email}`);
+    logger.info(`Subject: ${subject}`);
+    logger.info(`Application ID: ${applicationId} | Category: ${membershipCategory} | Amount: ${formattedAmount}`);
+    logger.info("============================================================================================================");
+    return true;
+  }
+
+  try {
+    const info = await transporter.sendMail({
+      from: smtpFrom,
+      to: email,
+      subject,
+      text: textBody,
+      html: htmlBody,
+    });
+    logger.info({ messageId: info.messageId, email, applicationId }, "Membership application confirmation email sent");
+    return true;
+  } catch (err) {
+    logger.error({ err, email, applicationId }, "Error sending membership application confirmation email");
+    return false;
+  }
+}
+
+export interface TrainingAndInductionNotificationParams {
+  fullName: string;
+  email: string;
+  membershipCategory: string;
+  trainingBatch: string;
+  trainingDate: string;
+  trainingVenueOrLink: string;
+  inductionDate?: string | null;
+  customMessage?: string | null;
+}
+
+export async function sendTrainingAndInductionNotificationEmail(
+  params: TrainingAndInductionNotificationParams,
+): Promise<boolean> {
+  const {
+    fullName,
+    email,
+    membershipCategory,
+    trainingBatch,
+    trainingDate,
+    trainingVenueOrLink,
+    inductionDate,
+    customMessage,
+  } = params;
+
+  if (!email || !email.includes("@")) {
+    logger.warn({ email, fullName }, "Invalid email address for training notification");
+    return false;
+  }
+
+  const subject = `OFFICIAL NOTICE: SPSP Pre-Induction Training & Induction (${trainingBatch}) — ${fullName}`;
+
+  const textBody = `
+Dear ${fullName},
+
+We are pleased to inform you that your SPSP prospective membership application and payment evidence (${membershipCategory}) have been verified by the National Secretariat.
+
+You are officially scheduled for the upcoming Pre-Induction Training and subsequent Induction in the ${trainingBatch} cohort:
+
+• Training Batch: ${trainingBatch}
+• Training Schedule: ${trainingDate}
+• Venue / Access Link: ${trainingVenueOrLink}
+${inductionDate ? `• Subsequent Induction Date: ${inductionDate}\n` : ""}
+${customMessage ? `\nSecretariat Note:\n${customMessage}\n` : ""}
+Attendance and completion of the pre-induction training are required ahead of your formal induction and certificate issuance.
+
+For any assistance, please reach the Secretariat at info@spsp.org.ng.
+
+Warm regards,
+
+John Tor Tsuwa, PhD, fspsp
+Secretary General
+Society for Peace Studies and Practice (SPSP)
+https://spsp.org.ng
+  `.trim();
+
+  const htmlBody = `
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #1e293b; max-width: 620px; margin: 0 auto; line-height: 1.6; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden; background-color: #ffffff;">
+      <div style="background: linear-gradient(135deg, #071e50 0%, #0d3b82 100%); padding: 28px 24px; text-align: center; color: white;">
+        <div style="font-size: 12px; font-weight: 700; letter-spacing: 2px; text-transform: uppercase; color: #f59e0b; margin-bottom: 6px;">
+          TRAINING &amp; INDUCTION INVITATION
+        </div>
+        <div style="font-size: 20px; font-weight: 800;">Society for Peace Studies and Practice</div>
+        <div style="font-size: 12px; opacity: 0.85; margin-top: 4px;">${trainingBatch}</div>
+      </div>
+
+      <div style="padding: 28px 24px;">
+        <p style="font-size: 15px; margin-top: 0;">Dear <strong>${fullName}</strong>,</p>
+        <p style="font-size: 14px; color: #334155;">
+          Your SPSP membership application and payment evidence for <strong>${membershipCategory}</strong> have been verified. Please find your official schedule for the pre-induction training and subsequent induction below:
+        </p>
+
+        <div style="background-color: #eff6ff; border: 1px solid #93c5fd; border-radius: 8px; padding: 16px; margin: 20px 0;">
+          <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
+            <tr>
+              <td style="padding: 5px 0; color: #475569; width: 38%;">Cohort / Batch:</td>
+              <td style="padding: 5px 0; font-weight: 700; color: #071e50;">${trainingBatch}</td>
+            </tr>
+            <tr>
+              <td style="padding: 5px 0; color: #475569;">Training Schedule:</td>
+              <td style="padding: 5px 0; font-weight: 600; color: #071e50;">${trainingDate}</td>
+            </tr>
+            <tr>
+              <td style="padding: 5px 0; color: #475569;">Venue / Meeting Link:</td>
+              <td style="padding: 5px 0; font-weight: 600; color: #1d4ed8; word-break: break-word;">${trainingVenueOrLink}</td>
+            </tr>
+            ${inductionDate ? `
+            <tr>
+              <td style="padding: 5px 0; color: #475569;">Next Batch Induction:</td>
+              <td style="padding: 5px 0; font-weight: 700; color: #047857;">${inductionDate}</td>
+            </tr>` : ""}
+          </table>
+        </div>
+
+        ${customMessage ? `
+        <div style="background-color: #f8fafc; border-left: 4px solid #d97706; padding: 12px 16px; margin: 18px 0; font-size: 13px; color: #334155;">
+          <strong style="color: #92400e;">Secretariat Note:</strong><br/>
+          ${customMessage}
+        </div>` : ""}
+
+        <p style="font-size: 13px; color: #475569;">
+          Attendance at the pre-induction training prepares you for formal induction and issuance of your permanent SPSP membership number and digital certificate.
+        </p>
+
+        <hr style="border: 0; border-top: 1px solid #f1f5f9; margin: 24px 0;" />
+        <p style="font-size: 15px; font-weight: 700; margin: 0; color: #071e50;">John Tor Tsuwa, PhD, fspsp</p>
+        <p style="font-size: 13px; margin: 2px 0 0 0; color: #64748b;">Secretary General • Society for Peace Studies and Practice (SPSP)</p>
+      </div>
+    </div>
+  `;
+
+  const smtpFrom = process.env.SMTP_FROM || `"Society for Peace Studies and Practice (SPSP)" <certificates@spsp.org.ng>`;
+  const transporter = getTransporter();
+
+  if (!transporter) {
+    logger.info("==================================== MOCK TRAINING & INDUCTION EMAIL ====================================");
+    logger.info(`To: ${email}`);
+    logger.info(`Subject: ${subject}`);
+    logger.info(`Batch: ${trainingBatch} | Date: ${trainingDate} | Venue/Link: ${trainingVenueOrLink}`);
+    logger.info("=========================================================================================================");
+    return true;
+  }
+
+  try {
+    const info = await transporter.sendMail({
+      from: smtpFrom,
+      to: email,
+      subject,
+      text: textBody,
+      html: htmlBody,
+      headers: {
+        "X-Priority": "1 (Highest)",
+        "X-MSMail-Priority": "High",
+        "Importance": "High",
+      },
+    });
+    logger.info({ messageId: info.messageId, email, trainingBatch }, "Training & induction notification email sent");
+    return true;
+  } catch (err) {
+    logger.error({ err, email, trainingBatch }, "Error sending training & induction notification email");
+    return false;
+  }
+}
+

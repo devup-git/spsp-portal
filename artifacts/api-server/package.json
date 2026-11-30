@@ -7,6 +7,7 @@
     "dev": "pnpm run build && pnpm run start",
     "build": "node ./build.mjs",
     "start": "node --env-file=../../.env --enable-source-maps ./dist/index.mjs",
+    "test": "tsx --test src/__tests__/auth.test.ts src/__tests__/certGen.test.ts src/__tests__/membershipApplications.test.ts src/__tests__/postgrestFilter.test.ts src/__tests__/serial.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {

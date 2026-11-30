@@ -57,6 +57,22 @@ paths:
           schema:
             type: integer
             default: 20
+        - name: category
+          in: query
+          schema:
+            type: string
+        - name: cohort
+          in: query
+          schema:
+            type: string
+        - name: sortBy
+          in: query
+          schema:
+            type: string
+        - name: sortOrder
+          in: query
+          schema:
+            type: string
       responses:
         "200":
           description: List of certificates
@@ -430,9 +446,21 @@ components:
           type: string
         verificationUrl:
           type: string
+        memberSlug:
+          type: string
+        vanityUrl:
+          type: string
         pdfUrl:
           type: ["string", "null"]
+        photoUrl:
+          type: ["string", "null"]
         email:
+          type: ["string", "null"]
+        emailSent:
+          type: boolean
+        emailSentAt:
+          type: ["string", "null"]
+        cohort:
           type: ["string", "null"]
         status:
           type: string
@@ -489,11 +517,18 @@ components:
           description: YYYY-MM-DD
         email:
           type: ["string", "null"]
+        photoUrl:
+          type: ["string", "null"]
+        allowDuplicateName:
+          type: boolean
 
     CertificateUpdate:
       type: object
       properties:
         fullName:
+          type: string
+          minLength: 1
+        membershipNumber:
           type: string
           minLength: 1
         membershipCategory:
@@ -512,6 +547,8 @@ components:
         expiryDate:
           type: string
         email:
+          type: ["string", "null"]
+        photoUrl:
           type: ["string", "null"]
 
     CertificateStats:
@@ -540,6 +577,21 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/CategoryCount"
+        byCohort:
+          type: array
+          items:
+            $ref: "#/components/schemas/CohortCount"
+
+    CohortCount:
+      type: object
+      required: [cohort, total, active]
+      properties:
+        cohort:
+          type: string
+        total:
+          type: integer
+        active:
+          type: integer
 
     CategoryCount:
       type: object
@@ -558,6 +610,11 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/CertificateInput"
+        mode:
+          type: string
+          enum: [recertification, induction]
+        isRecertification:
+          type: boolean
 
     BulkCertificateResult:
       type: object

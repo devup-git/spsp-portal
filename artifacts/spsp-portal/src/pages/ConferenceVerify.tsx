@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { useUser } from "@/components/SupabaseAuthProvider";
+import { useAuth } from "@/components/SupabaseAuthProvider";
 
 const API_BASE = "/api";
 const basePath = import.meta.env.BASE_URL.replace(/\/$/, "");
@@ -52,9 +52,8 @@ export default function ConferenceVerify() {
   const [loading, setLoading] = useState(Boolean(code));
   const [notFound, setNotFound] = useState(false);
 
-  const { user } = useUser();
-  const userEmail = (user?.email || user?.primaryEmailAddress?.emailAddress || "").toLowerCase().trim();
-  const isSuperAdmin = userEmail === "rextofiz@gmail.com";
+  const { isAdmin } = useAuth();
+  const isSuperAdmin = isAdmin;
 
   useEffect(() => {
     if (!code) {
@@ -129,20 +128,20 @@ export default function ConferenceVerify() {
         <div className="bg-white/[0.07] backdrop-blur-xl rounded-2xl border border-white/10 overflow-hidden shadow-2xl">
           {/* Quick Search bar if empty or not found */}
           {(!code || notFound) && (
-            <div className="p-6 border-b border-white/10 bg-white/[0.02]">
-              <form onSubmit={handleManualSearch} className="flex gap-2">
+            <div className="p-4 sm:p-6 border-b border-white/10 bg-white/[0.02]">
+              <form onSubmit={handleManualSearch} className="flex flex-col sm:flex-row gap-2.5">
                 <div className="relative flex-1">
                   <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-white/40" />
                   <Input
                     placeholder="Enter code (e.g. CONF-2024-001)..."
                     value={searchInput}
                     onChange={(e) => setSearchInput(e.target.value)}
-                    className="pl-9 bg-black/40 border-white/20 text-white placeholder:text-white/40 focus:border-amber-400"
+                    className="h-11 pl-9 bg-black/40 border-white/20 text-white placeholder:text-white/40 focus:border-amber-400"
                   />
                 </div>
                 <Button
                   type="submit"
-                  className="bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-slate-950 font-semibold"
+                  className="w-full sm:w-auto min-h-[44px] bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-slate-950 font-semibold"
                 >
                   Verify
                 </Button>
@@ -232,7 +231,7 @@ export default function ConferenceVerify() {
                 </div>
 
                 {/* Conference Info */}
-                <div className="grid grid-cols-2 gap-3 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                   <div className="bg-white/[0.03] p-3 rounded-lg border border-white/5">
                     <span className="text-white/40 flex items-center gap-1 mb-1">
                       <Calendar className="h-3 w-3 text-teal-400" /> Dates
@@ -249,16 +248,16 @@ export default function ConferenceVerify() {
                 </div>
 
                 {/* Theme & Verification Info */}
-                <div className="border-t border-white/10 pt-4 space-y-2">
-                  <div className="flex justify-between items-center text-xs">
+                <div className="border-t border-white/10 pt-4 space-y-2.5">
+                  <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-1 text-xs">
                     <span className="text-white/50">Conference Theme:</span>
-                    <span className="text-amber-300 font-medium text-right max-w-[240px] truncate">
+                    <span className="text-amber-300 font-medium sm:text-right break-words">
                       Security Governance &amp; Global Uncertainties
                     </span>
                   </div>
-                  <div className="flex justify-between items-center text-xs">
+                  <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-1 text-xs">
                     <span className="text-white/50">Verification Code:</span>
-                    <span className="font-mono text-teal-300 font-semibold">{participant.verificationCode}</span>
+                    <span className="font-mono text-teal-300 font-semibold break-all">{participant.verificationCode}</span>
                   </div>
                   <div className="flex justify-between items-center text-xs">
                     <span className="text-white/50">Status:</span>
@@ -270,19 +269,19 @@ export default function ConferenceVerify() {
                 </div>
 
                 {/* Action buttons */}
-                <div className="pt-2 flex flex-col sm:flex-row gap-2">
+                <div className="pt-2 flex flex-col sm:flex-row gap-2.5">
                   <a
                     href={`/api/conference/pdf/conf-${encodeURIComponent(participant.verificationCode)}.pdf`}
                     target="_blank"
                     rel="noreferrer"
                     className="flex-1"
                   >
-                    <Button className="w-full bg-amber-500 hover:bg-amber-600 text-slate-950 font-semibold shadow-lg shadow-amber-500/20">
+                    <Button className="w-full min-h-[44px] bg-amber-500 hover:bg-amber-600 text-slate-950 font-semibold shadow-lg shadow-amber-500/20">
                       <Download className="h-4 w-4 mr-2" /> Download A4 Portrait PDF
                     </Button>
                   </a>
                   <Link href="/support" className="flex-1">
-                    <Button variant="outline" className="w-full border-white/10 text-white/80 hover:bg-white/10 hover:text-white">
+                    <Button variant="outline" className="w-full min-h-[44px] border-white/10 text-white/80 hover:bg-white/10 hover:text-white">
                       Need Corrections?
                     </Button>
                   </Link>

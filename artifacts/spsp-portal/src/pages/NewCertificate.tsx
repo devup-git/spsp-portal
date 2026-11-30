@@ -152,7 +152,7 @@ export default function NewCertificate() {
         email: values.email?.trim() || undefined,
         photoUrl: values.photoUrl || undefined,
         allowDuplicateName,
-      } as any
+      }
     }, {
       onSuccess: (data) => {
         toast({ title: "Certificate generated successfully" });

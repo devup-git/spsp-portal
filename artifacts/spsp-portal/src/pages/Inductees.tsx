@@ -5,15 +5,35 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { 
-  UserCheck, 
-  UserX, 
-  Share2, 
-  Copy, 
-  CheckCircle, 
-  Search, 
-  RefreshCw, 
-  ExternalLink, 
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import {
+  UserCheck,
+  UserX,
+  Share2,
+  Copy,
+  CheckCircle,
+  Search,
+  RefreshCw,
+  ExternalLink,
   Send,
   Sparkles,
   MessageSquare,
@@ -30,6 +50,7 @@ import { PassportPhoto } from "@/components/PassportPhoto";
 import { useToast } from "@/hooks/use-toast";
 import { format } from "date-fns";
 import { useQueryClient } from "@tanstack/react-query";
+import { getListCertificatesQueryKey, getGetCertificateStatsQueryKey } from "@workspace/api-client-react";
 import { Link } from "wouter";
 import { authFetch } from "@/lib/authFetch";
 
@@ -78,6 +99,11 @@ export default function Inductees() {
   const [search, setSearch] = useState(initialParams.search);
   const [cohortName, setCohortName] = useState("2026-National-Induction");
   const [processingId, setProcessingId] = useState<string | null>(null);
+  const [approveTarget, setApproveTarget] = useState<InducteeSubmission | null>(null);
+  const [declineTarget, setDeclineTarget] = useState<InducteeSubmission | null>(null);
+  const [declineReason, setDeclineReason] = useState("");
+  const [deleteTarget, setDeleteTarget] = useState<InducteeSubmission | null>(null);
+  const [batchHardcopyMode, setBatchHardcopyMode] = useState<"interested" | "all_approved" | null>(null);
 
   // URL state persistence
   useEffect(() => {
@@ -108,7 +134,7 @@ export default function Inductees() {
       scrollTimer = setTimeout(() => {
         try {
           sessionStorage.setItem("spsp_inductees_scrollY", String(window.scrollY || 0));
-        } catch {}
+        } catch { }
       }, 150);
     };
     window.addEventListener("scroll", onScroll, { passive: true });
@@ -137,7 +163,7 @@ export default function Inductees() {
               const y = parseFloat(savedY);
               if (!isNaN(y) && y > 0) window.scrollTo({ top: y, behavior: "instant" });
             }
-          } catch {}
+          } catch { }
         }, 80);
       } else {
         toast({ title: data.error || "Failed to load inductees", variant: "destructive" });
@@ -168,11 +194,14 @@ export default function Inductees() {
     window.open(waUrl, "_blank");
   };
 
-  const handleApprove = async (inductee: InducteeSubmission) => {
-    if (!confirm(`Approve induction for ${inductee.fullName} (${inductee.membershipCategory})?\nThis will generate their official certificate, issue their permanent membership number, and transmit an email.`)) {
-      return;
-    }
+  const handleApprove = (inductee: InducteeSubmission) => {
+    setApproveTarget(inductee);
+  };
 
+  const executeApprove = async () => {
+    if (!approveTarget) return;
+    const inductee = approveTarget;
+    setApproveTarget(null);
     setProcessingId(inductee.id);
     try {
       const res = await authFetch(`/api/inductees/${inductee.id}/approve`, {
@@ -186,8 +215,8 @@ export default function Inductees() {
           window.open(data.whatsAppUrl, "_blank");
         }
         fetchSubmissions();
-        queryClient.invalidateQueries({ queryKey: ["/api/certificates"] });
-        queryClient.invalidateQueries({ queryKey: ["/api/stats"] });
+        queryClient.invalidateQueries({ queryKey: getListCertificatesQueryKey() });
+        queryClient.invalidateQueries({ queryKey: getGetCertificateStatsQueryKey() });
       } else {
         toast({ title: data.error || "Failed to approve inductee", variant: "destructive" });
       }
@@ -198,10 +227,16 @@ export default function Inductees() {
     }
   };
 
-  const handleDecline = async (inductee: InducteeSubmission) => {
-    const reason = prompt("Enter reason for declining application:", "Incomplete documentation or unverified induction status");
-    if (reason === null) return;
+  const handleDecline = (inductee: InducteeSubmission) => {
+    setDeclineReason("Incomplete documentation or unverified induction status");
+    setDeclineTarget(inductee);
+  };
 
+  const executeDecline = async () => {
+    if (!declineTarget) return;
+    const inductee = declineTarget;
+    const reason = declineReason.trim();
+    setDeclineTarget(null);
     setProcessingId(inductee.id);
     try {
       const res = await authFetch(`/api/inductees/${inductee.id}/decline`, {
@@ -223,12 +258,14 @@ export default function Inductees() {
     }
   };
 
-  const handleDelete = async (inductee: InducteeSubmission) => {
-    const confirmDelete = window.confirm(
-      `Are you sure you want to delete the declined application for "${inductee.fullName}"? This action cannot be undone.`
-    );
-    if (!confirmDelete) return;
+  const handleDelete = (inductee: InducteeSubmission) => {
+    setDeleteTarget(inductee);
+  };
 
+  const executeDelete = async () => {
+    if (!deleteTarget) return;
+    const inductee = deleteTarget;
+    setDeleteTarget(null);
     setProcessingId(inductee.id);
     try {
       const res = await authFetch(`/api/inductees/${inductee.id}`, {
@@ -269,18 +306,14 @@ export default function Inductees() {
 
   const hardcopyCount = submissions.filter(s => s.wantsHardCopy && s.email).length;
 
-  const handleBatchNotifyHardcopy = async () => {
-    let notifyAllApproved = false;
-    if (hardcopyCount > 0) {
-      if (!confirm(`Send 1-click hard copy ordering links to candidates who indicated interest (${hardcopyCount} candidate${hardcopyCount > 1 ? "s" : ""})?`)) {
-        return;
-      }
-    } else {
-      if (!confirm(`No candidates currently have the "Wants Hard Copy" checkbox flagged.\n\nWould you like to send 1-click hard copy ordering links to ALL approved candidates (${approvedCount} members)?`)) {
-        return;
-      }
-      notifyAllApproved = true;
-    }
+  const handleBatchNotifyHardcopy = () => {
+    setBatchHardcopyMode(hardcopyCount > 0 ? "interested" : "all_approved");
+  };
+
+  const executeBatchNotifyHardcopy = async () => {
+    if (!batchHardcopyMode) return;
+    const notifyAllApproved = batchHardcopyMode === "all_approved";
+    setBatchHardcopyMode(null);
 
     setIsLoading(true);
     try {
@@ -564,11 +597,10 @@ export default function Inductees() {
                                 variant="outline"
                                 onClick={() => handleNotifyHardcopy(item)}
                                 disabled={processingId === item.id || !item.email}
-                                className={`text-xs h-8 font-semibold cursor-pointer ${
-                                  item.wantsHardCopy
-                                    ? "text-amber-800 bg-amber-50 hover:bg-amber-100 border-amber-400"
-                                    : "text-amber-700 hover:text-amber-900 hover:bg-amber-50/60 border-amber-300"
-                                }`}
+                                className={`text-xs h-8 font-semibold cursor-pointer ${item.wantsHardCopy
+                                  ? "text-amber-800 bg-amber-50 hover:bg-amber-100 border-amber-400"
+                                  : "text-amber-700 hover:text-amber-900 hover:bg-amber-50/60 border-amber-300"
+                                  }`}
                                 title={item.email ? `Send 1-click Hard Copy Order & Verification Link to ${item.email}` : "No email registered for this inductee"}
                               >
                                 <Package className="mr-1.5 h-3.5 w-3.5 text-amber-600" />
@@ -599,6 +631,89 @@ export default function Inductees() {
           </div>
         </div>
       </div>
+
+      {/* Approve Induction AlertDialog */}
+      <AlertDialog open={Boolean(approveTarget)} onOpenChange={(open) => !open && setApproveTarget(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Approve Induction &amp; Issue Certificate?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Approve induction for <strong>{approveTarget?.fullName}</strong> ({approveTarget?.membershipCategory})? This will generate their official certificate, issue their permanent membership number, and transmit an email.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction onClick={executeApprove} className="bg-emerald-700 hover:bg-emerald-800 text-white">
+              Approve &amp; Issue
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Decline Application Reason Dialog */}
+      <Dialog open={Boolean(declineTarget)} onOpenChange={(open) => !open && setDeclineTarget(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Decline Inductee Application</DialogTitle>
+            <DialogDescription>
+              Provide a reason for declining <strong>{declineTarget?.fullName}</strong>&apos;s induction submission.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2 py-2">
+            <Label htmlFor="decline-reason">Reason for Declining</Label>
+            <Textarea
+              id="decline-reason"
+              rows={3}
+              value={declineReason}
+              onChange={(e) => setDeclineReason(e.target.value)}
+            />
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setDeclineTarget(null)}>
+              Cancel
+            </Button>
+            <Button onClick={executeDecline} variant="destructive">
+              Decline Application
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Delete Inductee AlertDialog */}
+      <AlertDialog open={Boolean(deleteTarget)} onOpenChange={(open) => !open && setDeleteTarget(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete Inductee Submission?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Are you sure you want to delete the application for <strong>{deleteTarget?.fullName}</strong>? This action cannot be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction onClick={executeDelete} className="bg-red-600 hover:bg-red-700 text-white">
+              Delete
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Batch Hardcopy Link Notification AlertDialog */}
+      <AlertDialog open={Boolean(batchHardcopyMode)} onOpenChange={(open) => !open && setBatchHardcopyMode(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Send Hard Copy Ordering Links?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {batchHardcopyMode === "interested"
+                ? `Send 1-click hard copy ordering links to candidates who indicated interest (${hardcopyCount} candidate${hardcopyCount > 1 ? "s" : ""})?`
+                : `No candidates currently have the "Wants Hard Copy" checkbox flagged. Send 1-click hard copy ordering links to all ${approvedCount} approved members instead?`}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction onClick={executeBatchNotifyHardcopy}>Send Links</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </AdminLayout>
   );
 }

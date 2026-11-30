@@ -4,8 +4,10 @@ import { generateConferenceCertificatePdf, generateConferenceVerificationCode } 
 import { sendConferenceCertificateEmail } from "../lib/confEmail";
 import { logger } from "../lib/logger";
 import { randomUUID } from "crypto";
-import { requireAuth } from "../middlewares/auth";
+import { requireAdmin } from "../middlewares/auth";
 import { publicFormRateLimiter } from "../middlewares/rateLimit";
+import { fetchAllRows, buildSafeIlikePattern } from "../lib/supabaseQuery";
+import { runWithConcurrency } from "../lib/asyncBatch";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // CONFERENCE PARTICIPATION CERTIFICATE ROUTES
@@ -58,32 +60,68 @@ function mapDbRow(row: any) {
   };
 }
 
-async function getNextConferenceSerial(): Promise<number> {
-  const pattern = "SPSP-CONF-%";
-  const { data: rows, error } = await supabase
-    .from("conference_participants")
-    .select("verification_code")
-    .like("verification_code", pattern);
+async function ensureConferenceSerialNotTaken(startSerial: number): Promise<number> {
+  let serial = startSerial;
+  for (let attempt = 0; attempt < 500; attempt++) {
+    const candidate = generateConferenceVerificationCode(serial);
+    const { data, error } = await supabase
+      .from("conference_participants")
+      .select("id")
+      .eq("verification_code", candidate)
+      .limit(1);
 
-  if (error) {
-    logger.error({ error }, "Failed to get next conference serial");
-    throw new Error(`Failed to determine conference serial: ${error.message}`);
+    if (error) {
+      logger.warn({ error: error.message }, "Warning while checking conference serial uniqueness");
+      return serial;
+    }
+    if (!data || data.length === 0) {
+      return serial;
+    }
+    serial++;
+  }
+  return serial;
+}
+
+async function getNextConferenceSerial(): Promise<number> {
+  const prefix = "SPSP-CONF-";
+  let candidateSerial: number | null = null;
+
+  try {
+    const { data: rpcSerial, error: rpcErr } = await supabase.rpc("next_conference_serial", {
+      p_prefix: prefix,
+    });
+    if (!rpcErr && typeof rpcSerial === "number") {
+      candidateSerial = rpcSerial;
+    } else if (rpcErr) {
+      logger.warn({ err: rpcErr.message }, "next_conference_serial RPC returned error, using paginated fallback");
+    }
+  } catch (err: any) {
+    logger.warn({ err: err?.message || err }, "next_conference_serial RPC call failed, using paginated fallback");
   }
 
-  let maxSerial = 0;
-  if (rows && rows.length > 0) {
+  if (candidateSerial === null) {
+    const rows = await fetchAllRows<{ verification_code: string | null }>((from, to) =>
+      supabase
+        .from("conference_participants")
+        .select("verification_code")
+        .like("verification_code", `${prefix}%`)
+        .range(from, to),
+    );
+
+    let maxSerial = 0;
     for (const row of rows) {
       if (row.verification_code) {
         const parts = row.verification_code.split("-");
-        const serialStr = parts[parts.length - 1];
-        const parsed = parseInt(serialStr, 10);
+        const parsed = parseInt(parts[parts.length - 1], 10);
         if (!isNaN(parsed) && parsed > maxSerial) {
           maxSerial = parsed;
         }
       }
     }
+    candidateSerial = maxSerial + 1;
   }
-  return maxSerial + 1;
+
+  return ensureConferenceSerialNotTaken(candidateSerial);
 }
 
 async function createParticipantRecord(data: {
@@ -152,12 +190,15 @@ router.post("/conference/participants", publicFormRateLimiter, async (req, res):
     let deduplicated = false;
 
     if (targetNameKey && targetPaperKey) {
-      const { data: candidates } = await supabase
-        .from("conference_participants")
-        .select("*")
-        .eq("status", "active");
+      const candidates = await fetchAllRows((from, to) =>
+        supabase
+          .from("conference_participants")
+          .select("*")
+          .eq("status", "active")
+          .range(from, to),
+      );
 
-      const existing = (candidates || []).find(
+      const existing = candidates.find(
         (r) =>
           normalizeConfName(r.full_name) === targetNameKey &&
           normalizeConfPaper(r.paper_title) === targetPaperKey
@@ -196,23 +237,25 @@ router.post("/conference/participants", publicFormRateLimiter, async (req, res):
 
     const mapped = mapDbRow(record);
 
-    // Send email if requested and email is provided
+    // Send email synchronously if requested and email is provided
     if (sendEmail && email) {
       const baseUrl = getBaseUrl();
       const downloadUrl = `${baseUrl}/conference/download/${record.download_token}`;
-      sendConferenceCertificateEmail({
-        fullName: record.full_name,
-        email: email.trim().toLowerCase(),
-        paperTitle: record.paper_title,
-        downloadUrl,
-        verificationCode: record.verification_code,
-      }).then(async (sent) => {
+      try {
+        const sent = await sendConferenceCertificateEmail({
+          fullName: record.full_name,
+          email: email.trim().toLowerCase(),
+          paperTitle: record.paper_title,
+          downloadUrl,
+          verificationCode: record.verification_code,
+        });
         if (sent) {
           await supabase.from("conference_participants").update({ email_sent: true }).eq("id", record.id);
+          mapped.emailSent = true;
         }
-      }).catch(err => {
+      } catch (err) {
         logger.error({ err, email }, "Failed to send conference certificate email");
-      });
+      }
     }
 
     res.status(deduplicated ? 200 : 201).json({ ...mapped, participant: mapped, deduplicated });
@@ -223,7 +266,7 @@ router.post("/conference/participants", publicFormRateLimiter, async (req, res):
 });
 
 // ── POST /conference/participants/bulk — Bulk register participants ───────────
-router.post("/conference/participants/bulk", requireAuth, async (req, res): Promise<void> => {
+router.post("/conference/participants/bulk", requireAdmin, async (req, res): Promise<void> => {
   try {
     const { records, sendEmails } = req.body;
 
@@ -236,6 +279,7 @@ router.post("/conference/participants/bulk", requireAuth, async (req, res): Prom
     let failed = 0;
     const results: any[] = [];
     const errors: any[] = [];
+    const emailTasks: Array<{ resultIndex: number; record: any; email: string }> = [];
 
     for (let i = 0; i < records.length; i++) {
       const rec = records[i];
@@ -252,25 +296,15 @@ router.post("/conference/participants/bulk", requireAuth, async (req, res): Prom
         });
 
         const mapped = mapDbRow(record);
+        const resultIndex = results.length;
         results.push(mapped);
         succeeded++;
 
-        // Send email in background if requested
         if (sendEmails && rec.email) {
-          const baseUrl = getBaseUrl();
-          const downloadUrl = `${baseUrl}/conference/download/${record.download_token}`;
-          sendConferenceCertificateEmail({
-            fullName: rec.fullName,
+          emailTasks.push({
+            resultIndex,
+            record,
             email: rec.email.trim().toLowerCase(),
-            paperTitle: rec.paperTitle,
-            downloadUrl,
-            verificationCode: record.verification_code,
-          }).then(async (sent) => {
-            if (sent) {
-              await supabase.from("conference_participants").update({ email_sent: true }).eq("id", record.id);
-            }
-          }).catch(err => {
-            logger.error({ err, email: rec.email }, "Bulk conference email failed");
           });
         }
       } catch (err: any) {
@@ -278,6 +312,30 @@ router.post("/conference/participants/bulk", requireAuth, async (req, res): Prom
         errors.push({ index: i, error: err.message || "Unknown error", record: rec });
         failed++;
       }
+    }
+
+    if (emailTasks.length > 0) {
+      const baseUrl = getBaseUrl();
+      await runWithConcurrency(emailTasks, 5, async (task) => {
+        try {
+          const downloadUrl = `${baseUrl}/conference/download/${task.record.download_token}`;
+          const sent = await sendConferenceCertificateEmail({
+            fullName: task.record.full_name,
+            email: task.email,
+            paperTitle: task.record.paper_title,
+            downloadUrl,
+            verificationCode: task.record.verification_code,
+          });
+          if (sent) {
+            await supabase.from("conference_participants").update({ email_sent: true }).eq("id", task.record.id);
+            if (results[task.resultIndex]) {
+              results[task.resultIndex].emailSent = true;
+            }
+          }
+        } catch (err) {
+          logger.error({ err, email: task.email }, "Bulk conference email failed");
+        }
+      });
     }
 
     res.status(201).json({ succeeded, failed, total: records.length, participants: results, errors });
@@ -288,7 +346,7 @@ router.post("/conference/participants/bulk", requireAuth, async (req, res): Prom
 });
 
 // ── GET /conference/participants — List all participants ──────────────────────
-router.get("/conference/participants", requireAuth, async (req, res): Promise<void> => {
+router.get("/conference/participants", requireAdmin, async (req, res): Promise<void> => {
   try {
     const { search, emailStatus, page = "1", limit = "50" } = req.query;
     const pageNum = parseInt(String(page), 10) || 1;
@@ -298,8 +356,8 @@ router.get("/conference/participants", requireAuth, async (req, res): Promise<vo
     let query = supabase.from("conference_participants").select("*", { count: "exact" });
 
     if (search) {
-      const q = `%${search}%`;
-      query = query.or(`full_name.ilike.${q},paper_title.ilike.${q},email.ilike.${q},verification_code.ilike.${q}`);
+      const pattern = buildSafeIlikePattern(String(search));
+      query = query.or(`full_name.ilike.${pattern},paper_title.ilike.${pattern},email.ilike.${pattern},verification_code.ilike.${pattern}`);
     }
 
     if (emailStatus === "sent") {
@@ -327,15 +385,14 @@ router.get("/conference/participants", requireAuth, async (req, res): Promise<vo
 });
 
 // ── GET /conference/participants/stats ────────────────────────────────────────
-router.get("/conference/participants/stats", requireAuth, async (req, res): Promise<void> => {
+router.get("/conference/participants/stats", requireAdmin, async (req, res): Promise<void> => {
   try {
-    const { data: rows, error } = await supabase
-      .from("conference_participants")
-      .select("id, email_sent, status");
-
-    if (error) throw error;
-
-    const all = rows || [];
+    const all = await fetchAllRows<{ id: string; email_sent: boolean; status: string }>((from, to) =>
+      supabase
+        .from("conference_participants")
+        .select("id, email_sent, status")
+        .range(from, to),
+    );
     res.json({
       total: all.length,
       emailSent: all.filter(r => r.email_sent).length,
@@ -349,7 +406,7 @@ router.get("/conference/participants/stats", requireAuth, async (req, res): Prom
 });
 
 // ── GET /conference/participants/:id — Get a single participant ───────────────
-router.get("/conference/participants/:id", requireAuth, async (req, res): Promise<void> => {
+router.get("/conference/participants/:id", requireAdmin, async (req, res): Promise<void> => {
   try {
     const { data: rows, error } = await supabase
       .from("conference_participants")
@@ -370,7 +427,7 @@ router.get("/conference/participants/:id", requireAuth, async (req, res): Promis
 });
 
 // ── DELETE /conference/participants/:id ───────────────────────────────────────
-router.delete("/conference/participants/:id", requireAuth, async (req, res): Promise<void> => {
+router.delete("/conference/participants/:id", requireAdmin, async (req, res): Promise<void> => {
   try {
     const { data: rows, error: getErr } = await supabase
       .from("conference_participants")
@@ -404,7 +461,7 @@ router.delete("/conference/participants/:id", requireAuth, async (req, res): Pro
 });
 
 // ── POST /conference/participants/:id/regenerate — Regenerate single conference certificate PDF ─
-router.post(["/conference/participants/:id/regenerate", "/conference/participants/:id/regenerate-pdf"], requireAuth, async (req, res): Promise<void> => {
+router.post(["/conference/participants/:id/regenerate", "/conference/participants/:id/regenerate-pdf"], requireAdmin, async (req, res): Promise<void> => {
   try {
     const { data: rows, error } = await supabase
       .from("conference_participants")
@@ -440,7 +497,7 @@ router.post(["/conference/participants/:id/regenerate", "/conference/participant
 });
 
 // ── POST /conference/participants/bulk-regenerate — Bulk regenerate conference certificates ─
-router.post("/conference/participants/bulk-regenerate", requireAuth, async (req, res): Promise<void> => {
+router.post("/conference/participants/bulk-regenerate", requireAdmin, async (req, res): Promise<void> => {
   try {
     const { ids } = req.body || {};
     let query = supabase.from("conference_participants").select("*");
@@ -503,7 +560,7 @@ router.post("/conference/participants/bulk-regenerate", requireAuth, async (req,
 });
 
 // ── POST /conference/participants/:id/send-email — Send/resend download email ─
-router.post("/conference/participants/:id/send-email", requireAuth, async (req, res): Promise<void> => {
+router.post("/conference/participants/:id/send-email", requireAdmin, async (req, res): Promise<void> => {
   try {
     const { data: rows, error } = await supabase
       .from("conference_participants")
@@ -554,7 +611,7 @@ router.post("/conference/participants/:id/send-email", requireAuth, async (req, 
 });
 
 // ── POST /conference/participants/bulk-send-emails — Bulk email dispatch ──────
-router.post("/conference/participants/bulk-send-emails", requireAuth, async (req, res): Promise<void> => {
+router.post("/conference/participants/bulk-send-emails", requireAdmin, async (req, res): Promise<void> => {
   try {
     const { ids } = req.body;
     if (!Array.isArray(ids) || ids.length === 0) {
@@ -575,41 +632,46 @@ router.post("/conference/participants/bulk-send-emails", requireAuth, async (req
     const baseUrl = getBaseUrl();
     let sentCount = 0;
     let skippedCount = 0;
+    let failedCount = 0;
 
-    // Process in background
-    (async () => {
-      for (const p of rows) {
-        if (!p.email || !p.email.includes("@")) {
-          skippedCount++;
-          continue;
-        }
-
-        try {
-          const downloadUrl = `${baseUrl}/conference/download/${p.download_token}`;
-          const sent = await sendConferenceCertificateEmail({
-            fullName: p.full_name,
-            email: p.email,
-            paperTitle: p.paper_title,
-            downloadUrl,
-            verificationCode: p.verification_code,
-          });
-
-          if (sent) {
-            await supabase.from("conference_participants").update({ email_sent: true }).eq("id", p.id);
-            sentCount++;
-          }
-        } catch (err) {
-          logger.error({ err, id: p.id }, "Bulk conference email item failed");
-        }
+    await runWithConcurrency(rows, 5, async (p) => {
+      if (!p.email || !p.email.includes("@")) {
+        skippedCount++;
+        return;
       }
-      logger.info({ sentCount, skippedCount }, "Bulk conference email batch complete");
-    })();
+
+      try {
+        const downloadUrl = `${baseUrl}/conference/download/${p.download_token}`;
+        const sent = await sendConferenceCertificateEmail({
+          fullName: p.full_name,
+          email: p.email,
+          paperTitle: p.paper_title,
+          downloadUrl,
+          verificationCode: p.verification_code,
+        });
+
+        if (sent) {
+          await supabase.from("conference_participants").update({ email_sent: true }).eq("id", p.id);
+          sentCount++;
+        } else {
+          failedCount++;
+        }
+      } catch (err) {
+        failedCount++;
+        logger.error({ err, id: p.id }, "Bulk conference email item failed");
+      }
+    });
+
+    logger.info({ sentCount, skippedCount, failedCount }, "Bulk conference email batch complete");
 
     res.json({
       success: true,
-      message: `Initiated email dispatch for ${rows.filter(r => r.email).length} participants`,
+      message: `Dispatched ${sentCount} conference email(s) (${skippedCount} missing email, ${failedCount} failed).`,
       totalSelected: rows.length,
       withEmail: rows.filter(r => r.email).length,
+      sentCount,
+      skippedCount,
+      failedCount,
     });
   } catch (err: any) {
     logger.error({ err }, "Error in bulk conference email dispatch");
@@ -799,18 +861,19 @@ router.get("/conference/pdf/:filename", async (req, res): Promise<void> => {
 });
 
 // ── GET /conference/duplicates — Audit database duplicates in conference participants ─
-router.get("/conference/duplicates", requireAuth, async (_req, res): Promise<void> => {
+router.get("/conference/duplicates", requireAdmin, async (_req, res): Promise<void> => {
   try {
-    const { data: rows, error } = await supabase
-      .from("conference_participants")
-      .select("id, full_name, email, paper_title, verification_code, status, email_sent, created_at")
-      .eq("status", "active")
-      .order("created_at", { ascending: false });
-
-    if (error) throw error;
+    const rows = await fetchAllRows((from, to) =>
+      supabase
+        .from("conference_participants")
+        .select("id, full_name, email, paper_title, verification_code, status, email_sent, created_at")
+        .eq("status", "active")
+        .order("created_at", { ascending: false })
+        .range(from, to),
+    );
 
     const map = new Map<string, any[]>();
-    for (const r of rows || []) {
+    for (const r of rows) {
       const normName = normalizeConfName(r.full_name);
       const normPaper = normalizeConfPaper(r.paper_title);
       if (!normName || !normPaper) continue;
@@ -853,7 +916,7 @@ router.get("/conference/duplicates", requireAuth, async (_req, res): Promise<voi
 });
 
 // ── POST /conference/resolve-duplicates — Merge or deduplicate conference participant records ─
-router.post("/conference/resolve-duplicates", requireAuth, async (req, res): Promise<void> => {
+router.post("/conference/resolve-duplicates", requireAdmin, async (req, res): Promise<void> => {
   try {
     const { primaryId, duplicateIds, action = "revoke" } = req.body;
     if (!primaryId || !Array.isArray(duplicateIds) || duplicateIds.length === 0) {

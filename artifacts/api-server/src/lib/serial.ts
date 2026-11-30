@@ -1,6 +1,7 @@
 import { supabase } from "./supabase";
 import { logger } from "./logger";
 import { CATEGORY_CODES } from "./certGen";
+import { fetchAllRows, quotePostgrestValue } from "./supabaseQuery";
 
 /**
  * Checks whether a serial is already occupied in certificates (either by
@@ -24,7 +25,11 @@ async function ensureSerialNotTaken(
     const { data, error } = await supabase
       .from("certificates")
       .select("id")
-      .or(`membership_number.eq."${mem3}",membership_number.eq."${mem4}",verification_code.eq."${ver}"`)
+      .or(
+        `membership_number.eq.${quotePostgrestValue(mem3)},` +
+        `membership_number.eq.${quotePostgrestValue(mem4)},` +
+        `verification_code.eq.${quotePostgrestValue(ver)}`,
+      )
       .limit(1);
 
     if (error) {
@@ -38,12 +43,50 @@ async function ensureSerialNotTaken(
 
     logger.warn(
       { serial, categoryCode, year },
-      "Serial collision detected against existing certificates, advancing to next serial"
+      "Serial collision detected against existing certificates, advancing to next serial",
     );
     serial++;
   }
 
   return serial;
+}
+
+/**
+ * Computes the maximum occupied serial number for a categoryCode + year across
+ * all matching rows (paginated past PostgREST's 1,000-row limit).
+ */
+async function getMaxSerialByCode(categoryCode: string, year: number): Promise<number> {
+  const vcPattern = `SPSP-${categoryCode}-${year}-%`;
+  const mnPattern = `SPSP/${categoryCode}/${year}/%`;
+
+  const rows = await fetchAllRows<{ verification_code: string | null; membership_number: string | null }>(
+    (from, to) =>
+      supabase
+        .from("certificates")
+        .select("verification_code, membership_number")
+        .or(`verification_code.like.${quotePostgrestValue(vcPattern)},membership_number.like.${quotePostgrestValue(mnPattern)}`)
+        .range(from, to),
+  );
+
+  let maxSerial = 0;
+  for (const row of rows) {
+    if (row.verification_code) {
+      const parts = row.verification_code.split("-");
+      const parsed = parseInt(parts[parts.length - 1], 10);
+      if (!isNaN(parsed) && parsed > maxSerial) {
+        maxSerial = parsed;
+      }
+    }
+    if (row.membership_number) {
+      const parts = row.membership_number.split("/");
+      const parsed = parseInt(parts[parts.length - 1], 10);
+      if (!isNaN(parsed) && parsed > maxSerial) {
+        maxSerial = parsed;
+      }
+    }
+  }
+
+  return maxSerial;
 }
 
 /**
@@ -67,11 +110,11 @@ export async function getNextSerial(category: string, year: number): Promise<num
       if (rpcErr) {
         logger.warn({ err: rpcErr.message }, "next_certificate_serial RPC returned error, using fallback query");
       }
-      candidateSerial = await getNextSerialFallback(categoryCode, year);
+      candidateSerial = (await getMaxSerialByCode(categoryCode, year)) + 1;
     }
   } catch (err: any) {
     logger.warn({ err: err?.message || err }, "next_certificate_serial RPC call failed, using fallback query");
-    candidateSerial = await getNextSerialFallback(categoryCode, year);
+    candidateSerial = (await getMaxSerialByCode(categoryCode, year)) + 1;
   }
 
   return ensureSerialNotTaken(categoryCode, year, candidateSerial);
@@ -80,7 +123,6 @@ export async function getNextSerial(category: string, year: number): Promise<num
 /**
  * Reserves a batch of N sequential serial numbers atomically.
  * Returns the FIRST serial in the range. Caller uses firstSerial..firstSerial+count-1.
- * This prevents race conditions when generating many certificates in a single bulk request.
  */
 export async function getNextSerialBatch(
   category: string,
@@ -106,11 +148,11 @@ export async function getNextSerialBatch(
       if (rpcErr) {
         logger.warn({ err: rpcErr.message }, "next_certificate_serial_batch RPC returned error, using fallback");
       }
-      firstSerial = await getNextSerialFallback(categoryCode, year);
+      firstSerial = (await getMaxSerialByCode(categoryCode, year)) + 1;
     }
   } catch (err: any) {
     logger.warn({ err: err?.message || err }, "next_certificate_serial_batch RPC call failed, using fallback");
-    firstSerial = await getNextSerialFallback(categoryCode, year);
+    firstSerial = (await getMaxSerialByCode(categoryCode, year)) + 1;
   }
 
   return ensureSerialNotTaken(categoryCode, year, firstSerial);
@@ -118,85 +160,13 @@ export async function getNextSerialBatch(
 
 /**
  * Returns the current maximum serial number for a given category and year.
- * Used by the frontend auto-allocate to know where to start numbering.
- * Checks BOTH verification_code AND membership_number to avoid desynchronization.
  */
 export async function getCurrentMaxSerial(category: string, year: number): Promise<number> {
   const categoryCode = CATEGORY_CODES[category] ?? "MB";
-  const vcPattern = `SPSP-${categoryCode}-${year}-%`;
-  const mnPattern = `SPSP/${categoryCode}/${year}/%`;
-
-  const { data: rows, error } = await supabase
-    .from("certificates")
-    .select("verification_code, membership_number")
-    .or(`verification_code.like.${vcPattern},membership_number.like.${mnPattern}`);
-
-  if (error) {
-    logger.error({ error }, "Failed to get max serial from Supabase");
-    throw new Error(`Failed to determine max serial: ${error.message}`);
+  try {
+    return await getMaxSerialByCode(categoryCode, year);
+  } catch (err: any) {
+    logger.error({ err }, "Failed to get max serial from Supabase");
+    throw new Error(`Failed to determine max serial: ${err?.message || err}`);
   }
-
-  let maxSerial = 0;
-  if (rows && rows.length > 0) {
-    for (const row of rows) {
-      if (row.verification_code) {
-        const parts = row.verification_code.split("-");
-        const serialStr = parts[parts.length - 1];
-        const parsed = parseInt(serialStr, 10);
-        if (!isNaN(parsed) && parsed > maxSerial) {
-          maxSerial = parsed;
-        }
-      }
-      if (row.membership_number) {
-        const parts = row.membership_number.split("/");
-        const serialStr = parts[parts.length - 1];
-        const parsed = parseInt(serialStr, 10);
-        if (!isNaN(parsed) && parsed > maxSerial) {
-          maxSerial = parsed;
-        }
-      }
-    }
-  }
-
-  return maxSerial;
-}
-
-/** Fallback query-based serial calculation checking both verification_code and membership_number */
-async function getNextSerialFallback(categoryCode: string, year: number): Promise<number> {
-  const vcPattern = `SPSP-${categoryCode}-${year}-%`;
-  const mnPattern = `SPSP/${categoryCode}/${year}/%`;
-
-  const { data: rows, error } = await supabase
-    .from("certificates")
-    .select("verification_code, membership_number")
-    .or(`verification_code.like.${vcPattern},membership_number.like.${mnPattern}`);
-
-  if (error) {
-    logger.error({ error }, "Failed to get next serial count from Supabase");
-    throw new Error(`Failed to determine serial: ${error.message}`);
-  }
-
-  let maxSerial = 0;
-  if (rows && rows.length > 0) {
-    for (const row of rows) {
-      if (row.verification_code) {
-        const parts = row.verification_code.split("-");
-        const serialStr = parts[parts.length - 1];
-        const parsed = parseInt(serialStr, 10);
-        if (!isNaN(parsed) && parsed > maxSerial) {
-          maxSerial = parsed;
-        }
-      }
-      if (row.membership_number) {
-        const parts = row.membership_number.split("/");
-        const serialStr = parts[parts.length - 1];
-        const parsed = parseInt(serialStr, 10);
-        if (!isNaN(parsed) && parsed > maxSerial) {
-          maxSerial = parsed;
-        }
-      }
-    }
-  }
-
-  return maxSerial + 1;
 }

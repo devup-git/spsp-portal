@@ -6,6 +6,7 @@ import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useUser } from "@/components/SupabaseAuthProvider";
 import { SlidingTopBanner } from "@/components/SlidingTopBanner";
+import { PublicHeader } from "@/components/PublicHeader";
 import { useToast } from "@/hooks/use-toast";
 import { 
   Search, 
@@ -150,53 +151,7 @@ export default function Home() {
       <SlidingTopBanner />
 
       {/* ── Navbar ──────────────────────────────────────────────────────── */}
-      <header className="bg-slate-900/90 backdrop-blur-md border-b border-slate-800/80 sticky top-0 z-50">
-        <div className="container mx-auto px-4 sm:px-6 lg:px-8 max-w-7xl h-20 flex items-center justify-between gap-4">
-          <Link href="/" className="flex items-center gap-3.5 group">
-            <div className="relative">
-              <img
-                src={`${basePath}/logo.jpeg`}
-                alt="SPSP Logo"
-                className="h-12 w-12 object-contain bg-white rounded-lg p-1 shadow-md group-hover:scale-105 transition-transform"
-              />
-              <div className="absolute -inset-0.5 bg-amber-400/20 rounded-lg blur -z-10 group-hover:bg-amber-400/40 transition-all" />
-            </div>
-            <div>
-              <div className="font-extrabold text-white text-base sm:text-lg tracking-tight leading-none font-serif">
-                Society for Peace Studies and Practice
-              </div>
-              <div className="text-amber-400 text-xs font-medium italic mt-1 font-serif">
-                Peace to Humanity
-              </div>
-            </div>
-          </Link>
-
-          <div className="flex items-center gap-2 sm:gap-3">
-            <Button
-              asChild
-              variant="outline"
-              className="border-amber-500/30 text-amber-300 hover:bg-amber-500/10 text-xs"
-            >
-              <Link href="/support">Corrections &amp; Claims</Link>
-            </Button>
-            <Button
-              asChild
-              variant="outline"
-              className="hidden md:flex border-slate-700 text-slate-200 hover:bg-slate-800 hover:text-white text-xs"
-            >
-              <Link href="/inductees/register">Inductee Registration</Link>
-            </Button>
-            <Button
-              asChild
-              className="bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-bold text-xs shadow-md"
-            >
-              <Link href="/admin/dashboard">
-                {isSignedIn ? "Admin Portal" : "Admin Login"}
-              </Link>
-            </Button>
-          </div>
-        </div>
-      </header>
+      <PublicHeader variant="dark" isSignedIn={isSignedIn} />
 
       {/* ── Hero & Search Section ────────────────────────────────────────── */}
       <section className="relative pt-16 pb-20 md:pt-24 md:pb-28 overflow-hidden">
@@ -211,7 +166,7 @@ export default function Home() {
             Blockchain-Grade National Registry Verification
           </div>
 
-          <h1 className="text-3xl sm:text-5xl lg:text-6xl font-extrabold text-white tracking-tight leading-[1.15] font-serif">
+          <h1 className="text-[clamp(1.75rem,4.6vw,3.75rem)] font-extrabold text-white tracking-tight leading-[1.15] font-serif">
             Verify & Authenticate Official <br />
             <span className="bg-gradient-to-r from-amber-300 via-amber-400 to-yellow-500 bg-clip-text text-transparent">
               SPSP Membership Credentials
@@ -273,9 +228,13 @@ export default function Home() {
                 SPSP-AM-2026-0001
               </button>
             </div>
-            {/* Certificate Correction / Recertification Banner */}
+            {/* Certificate Correction / Recertification & Membership Join Banner */}
             <div className="mt-8 pt-6 border-t border-slate-800/80 flex flex-col sm:flex-row items-center justify-center gap-3 text-xs text-slate-400">
-              <span className="text-slate-300">Haven't received your certificate, need recertification, or require spelling corrections?</span>
+              <span className="text-slate-300">Interested in joining SPSP or need certificate corrections?</span>
+              <Link href="/join" className="text-emerald-400 font-semibold hover:underline flex items-center gap-1">
+                Apply for Membership &rarr;
+              </Link>
+              <span className="hidden sm:inline text-slate-700">|</span>
               <Link href="/support" className="text-amber-400 font-semibold hover:underline flex items-center gap-1">
                 Submit a Secretariat Request &rarr;
               </Link>
@@ -289,7 +248,7 @@ export default function Home() {
         <div className="absolute -top-32 right-1/4 w-96 h-96 bg-amber-500/10 rounded-full blur-3xl pointer-events-none" />
         
         <div className="container mx-auto px-4 sm:px-6 lg:px-8 max-w-6xl relative z-10">
-          <div className="bg-gradient-to-r from-slate-900 via-[#0a1e46] to-slate-900 border-2 border-amber-500/40 rounded-3xl p-8 sm:p-12 shadow-2xl relative overflow-hidden backdrop-blur-xl">
+          <div className="bg-gradient-to-r from-slate-900 via-[#0a1e46] to-slate-900 border-2 border-amber-500/40 rounded-3xl p-5 sm:p-12 shadow-2xl relative overflow-hidden backdrop-blur-xl">
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
               
               <div className="lg:col-span-7 space-y-6 text-left">
@@ -492,18 +451,18 @@ export default function Home() {
                   <Label className="text-xs font-semibold text-slate-200">
                     Enter Verification Code or Certificate Number
                   </Label>
-                  <div className="flex gap-2">
+                  <div className="flex flex-col sm:flex-row gap-2">
                     <Input
                       placeholder="e.g. SPSP-FM-2026-0001"
                       value={certQuery}
                       onChange={(e) => setCertQuery(e.target.value)}
                       required
-                      className="bg-slate-950 border-slate-800 text-white font-mono text-sm"
+                      className="h-11 bg-slate-950 border-slate-800 text-white font-mono text-sm"
                     />
                     <Button
                       type="submit"
                       disabled={isVerifyingCert}
-                      className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold shrink-0"
+                      className="w-full sm:w-auto min-h-[44px] bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold shrink-0"
                     >
                       {isVerifyingCert ? "Verifying..." : "Find"}
                     </Button>
@@ -619,19 +578,19 @@ export default function Home() {
                   )}
                 </div>
 
-                <DialogFooter className="pt-3 sticky bottom-0 bg-slate-900/95 py-2 -mx-2 px-2 border-t border-slate-800">
+                <DialogFooter className="pt-3 sticky bottom-0 bg-slate-900/95 py-2 -mx-2 px-2 border-t border-slate-800 flex flex-col-reverse sm:flex-row gap-2">
                   <Button
                     type="button"
                     variant="ghost"
                     onClick={() => setVerifiedCert(null)}
-                    className="text-slate-400 hover:text-white text-xs"
+                    className="w-full sm:w-auto min-h-[44px] text-slate-400 hover:text-white text-xs"
                   >
                     Change Member
                   </Button>
                   <Button
                     type="submit"
                     disabled={isSubmittingOrder}
-                    className="bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-bold shadow-lg"
+                    className="w-full sm:w-auto min-h-[44px] bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-bold shadow-lg"
                   >
                     {isSubmittingOrder ? "Submitting Dispatch Request..." : "Confirm Framed Certificate Order"}
                   </Button>
@@ -644,7 +603,7 @@ export default function Home() {
 
       {/* ── Footer ──────────────────────────────────────────────────────── */}
       <footer className="bg-slate-900 border-t border-slate-800 py-10 text-slate-400 text-xs">
-        <div className="container mx-auto px-4 sm:px-6 lg:px-8 max-w-6xl flex flex-col sm:flex-row items-center justify-between gap-6">
+        <div className="container mx-auto px-4 sm:px-6 lg:px-8 max-w-6xl flex flex-col sm:flex-row items-center justify-between gap-6 text-center sm:text-left">
           <div className="flex items-center gap-3">
             <img src={`${basePath}/logo.jpeg`} alt="SPSP" className="h-8 w-8 bg-white rounded p-1 object-contain" />
             <div>
@@ -653,10 +612,13 @@ export default function Home() {
             </div>
           </div>
 
-          <div className="flex items-center gap-6">
+          <div className="flex flex-wrap items-center justify-center gap-x-6 gap-y-3">
             <a href="https://spsp.org.ng" target="_blank" rel="noreferrer" className="hover:text-amber-400 transition-colors flex items-center gap-1">
               Official Website <ExternalLink className="h-3 w-3" />
             </a>
+            <Link href="/join" className="hover:text-emerald-400 transition-colors">
+              Join SPSP
+            </Link>
             <Link href="/inductees/register" className="hover:text-amber-400 transition-colors">
               Inductees Portal
             </Link>

@@ -6,7 +6,6 @@ import {
   Loader2,
   CheckCircle2,
   AlertCircle,
-  ArrowLeft,
   ShieldCheck,
   User,
   Mail,
@@ -24,6 +23,8 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
+import { SlidingTopBanner } from "@/components/SlidingTopBanner";
+import { PublicHeader } from "@/components/PublicHeader";
 
 const basePath = import.meta.env.BASE_URL.replace(/\/$/, "");
 
@@ -116,29 +117,24 @@ export default function CertificateSupport() {
   };
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-teal-950 flex flex-col items-center justify-start p-4 md:p-8">
-      {/* Background glow decorations */}
-      <div className="fixed inset-0 pointer-events-none overflow-hidden">
-        <div className="absolute top-0 right-1/4 w-96 h-96 bg-amber-500/5 rounded-full blur-3xl" />
-        <div className="absolute bottom-0 left-1/4 w-96 h-96 bg-teal-500/5 rounded-full blur-3xl" />
-      </div>
+    <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-teal-950 flex flex-col">
+      <SlidingTopBanner />
+      <PublicHeader
+        variant="dark"
+        subtitle="Support & Corrections Portal"
+        backHref="/"
+        backLabel="Back to Home"
+        maxWidthClass="max-w-4xl"
+      />
 
-      <div className="relative z-10 w-full max-w-2xl">
-        {/* Navigation / Header */}
-        <div className="mb-6 flex items-center justify-between">
-          <Link href="/">
-            <Button variant="ghost" className="text-white/70 hover:text-white hover:bg-white/10 -ml-2">
-              <ArrowLeft className="h-4 w-4 mr-2" /> Back to Home
-            </Button>
-          </Link>
-          <div className="flex gap-2">
-            <Link href="/verify">
-              <Button variant="outline" size="sm" className="border-white/20 text-white/80 hover:bg-white/10 text-xs">
-                Registry Verification
-              </Button>
-            </Link>
-          </div>
+      <div className="flex-1 flex flex-col items-center justify-start p-4 md:p-8 relative">
+        {/* Background glow decorations */}
+        <div className="fixed inset-0 pointer-events-none overflow-hidden">
+          <div className="absolute top-0 right-1/4 w-96 h-96 bg-amber-500/5 rounded-full blur-3xl" />
+          <div className="absolute bottom-0 left-1/4 w-96 h-96 bg-teal-500/5 rounded-full blur-3xl" />
         </div>
+
+        <div className="relative z-10 w-full max-w-2xl">
 
         {/* Portal Branding Card */}
         <div className="text-center mb-8">
@@ -201,12 +197,12 @@ export default function CertificateSupport() {
               <Button
                 onClick={handleReset}
                 variant="outline"
-                className="border-white/20 text-white hover:bg-white/10"
+                className="w-full sm:w-auto min-h-[44px] border-white/20 text-white hover:bg-white/10"
               >
                 Submit Another Request
               </Button>
-              <Link href="/">
-                <Button className="bg-amber-500 hover:bg-amber-600 text-slate-950 font-semibold">
+              <Link href="/" className="w-full sm:w-auto">
+                <Button className="w-full sm:w-auto min-h-[44px] bg-amber-500 hover:bg-amber-600 text-slate-950 font-semibold">
                   Return to Home
                 </Button>
               </Link>
@@ -214,13 +210,13 @@ export default function CertificateSupport() {
           </div>
         ) : (
           /* Submission Form */
-          <div className="bg-white/[0.06] backdrop-blur-xl border border-white/10 rounded-2xl p-6 md:p-8 shadow-2xl">
+          <div className="bg-white/[0.06] backdrop-blur-xl border border-white/10 rounded-2xl p-4 sm:p-6 md:p-8 shadow-2xl">
             {/* Certificate Type Toggle */}
             <div className="mb-6">
               <Label className="text-xs font-semibold text-white/60 uppercase tracking-wider block mb-2">
                 1. Select Certificate Category
               </Label>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <button
                   type="button"
                   onClick={() => setCertType("membership")}
@@ -510,6 +506,7 @@ export default function CertificateSupport() {
         <p className="text-center text-white/40 text-xs mt-6">
           Official Support Portal &bull; Society for Peace Studies and Practice (SPSP)
         </p>
+        </div>
       </div>
     </div>
   );

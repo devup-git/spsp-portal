@@ -1,5 +1,6 @@
 import { supabase } from "./supabase";
 import { logger } from "./logger";
+import { fetchAllRows } from "./supabaseQuery";
 
 export interface InducteeSubmission {
   id: string;
@@ -40,6 +41,7 @@ export interface HardcopyOrder {
   dispatchStatus: "pending" | "processing" | "dispatched" | "delivered";
   courierName?: string | null;
   trackingNumber?: string | null;
+  fulfilledAt?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -97,12 +99,12 @@ export function rowToOrder(row: any): HardcopyOrder {
   if (cleanNotes) {
     const tagMatch = cleanNotes.match(/\[RECEIPT_URL:\s*([^\]]+)\]/);
     if (tagMatch) {
-      parsedReceiptUrl = tagMatch[1].trim();
+      if (!parsedReceiptUrl) parsedReceiptUrl = tagMatch[1].trim();
       cleanNotes = cleanNotes.replace(/\[RECEIPT_URL:\s*[^\]]+\]/, "").trim() || null;
     } else {
       const oldMatch = cleanNotes.match(/Payment Receipt Attached:\s*([^\s|]+)/);
       if (oldMatch) {
-        parsedReceiptUrl = oldMatch[1].trim();
+        if (!parsedReceiptUrl) parsedReceiptUrl = oldMatch[1].trim();
         cleanNotes = cleanNotes.replace(/Payment Receipt Attached:\s*[^\s|]+/, "").replace(/\|\s*$/, "").trim() || null;
       }
     }
@@ -126,6 +128,7 @@ export function rowToOrder(row: any): HardcopyOrder {
     dispatchStatus: row.dispatch_status ?? "pending",
     courierName: row.courier_name ?? null,
     trackingNumber: row.tracking_number ?? null,
+    fulfilledAt: row.fulfilled_at ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -144,13 +147,14 @@ export function orderToRow(item: Partial<HardcopyOrder>): any {
   if (item.state !== undefined) row.state = item.state;
   if (item.phone !== undefined) row.phone = item.phone;
 
-  // Encode receiptUrl into delivery_notes safely so it works across DB schema versions
-  let combinedNotes = item.deliveryNotes ? item.deliveryNotes.replace(/\[RECEIPT_URL:[^\]]+\]/g, "").trim() : "";
-  if (item.receiptUrl) {
-    combinedNotes = combinedNotes ? `${combinedNotes} | [RECEIPT_URL: ${item.receiptUrl}]` : `[RECEIPT_URL: ${item.receiptUrl}]`;
+  if (item.deliveryNotes !== undefined) {
+    const cleaned = item.deliveryNotes
+      ? item.deliveryNotes.replace(/\[RECEIPT_URL:[^\]]+\]/g, "").trim()
+      : "";
+    row.delivery_notes = cleaned || null;
   }
-  if (item.deliveryNotes !== undefined || item.receiptUrl !== undefined) {
-    row.delivery_notes = combinedNotes || null;
+  if (item.receiptUrl !== undefined) {
+    row.receipt_url = item.receiptUrl;
   }
 
   if (item.fee !== undefined) row.fee = item.fee;
@@ -158,6 +162,7 @@ export function orderToRow(item: Partial<HardcopyOrder>): any {
   if (item.dispatchStatus !== undefined) row.dispatch_status = item.dispatchStatus;
   if (item.courierName !== undefined) row.courier_name = item.courierName;
   if (item.trackingNumber !== undefined) row.tracking_number = item.trackingNumber;
+  if (item.fulfilledAt !== undefined) row.fulfilled_at = item.fulfilledAt;
   if (item.createdAt !== undefined) row.created_at = item.createdAt;
   if (item.updatedAt !== undefined) row.updated_at = item.updatedAt;
   return row;
@@ -167,19 +172,16 @@ export function orderToRow(item: Partial<HardcopyOrder>): any {
 
 export async function getInducteeSubmissions(): Promise<InducteeSubmission[]> {
   try {
-    const { data, error } = await supabase
-      .from("inductee_submissions")
-      .select("*")
-      .order("submitted_at", { ascending: false });
-
-    if (error) {
-      logger.error({ error }, "Error fetching inductee submissions from Supabase table");
-      return [];
-    }
-
-    return (data || []).map(rowToInductee);
+    const data = await fetchAllRows((from, to) =>
+      supabase
+        .from("inductee_submissions")
+        .select("*")
+        .order("submitted_at", { ascending: false })
+        .range(from, to),
+    );
+    return data.map(rowToInductee);
   } catch (err) {
-    logger.error({ err }, "Unexpected error fetching inductee submissions");
+    logger.error({ err }, "Error fetching inductee submissions from Supabase table");
     return [];
   }
 }
@@ -277,19 +279,16 @@ export async function deleteInducteeSubmission(id: string): Promise<boolean> {
 
 export async function getHardcopyOrders(): Promise<HardcopyOrder[]> {
   try {
-    const { data, error } = await supabase
-      .from("hardcopy_orders")
-      .select("*")
-      .order("created_at", { ascending: false });
-
-    if (error) {
-      logger.error({ error }, "Error fetching hardcopy orders from Supabase table");
-      return [];
-    }
-
-    return (data || []).map(rowToOrder);
+    const data = await fetchAllRows((from, to) =>
+      supabase
+        .from("hardcopy_orders")
+        .select("*")
+        .order("created_at", { ascending: false })
+        .range(from, to),
+    );
+    return data.map(rowToOrder);
   } catch (err) {
-    logger.error({ err }, "Unexpected error fetching hardcopy orders");
+    logger.error({ err }, "Error fetching hardcopy orders from Supabase table");
     return [];
   }
 }
@@ -388,24 +387,22 @@ export async function deleteHardcopyOrder(id: string): Promise<boolean> {
 
 export async function getPhotoStore(): Promise<Record<string, string>> {
   try {
-    const { data, error } = await supabase
-      .from("member_photos")
-      .select("lookup_key, photo_url");
-
-    if (error) {
-      logger.error({ error }, "Error fetching member photos from Supabase table");
-      return {};
-    }
+    const data = await fetchAllRows<{ lookup_key: string; photo_url: string }>((from, to) =>
+      supabase
+        .from("member_photos")
+        .select("lookup_key, photo_url")
+        .range(from, to),
+    );
 
     const mapping: Record<string, string> = {};
-    for (const row of (data || [])) {
+    for (const row of data) {
       if (row.lookup_key && row.photo_url) {
         mapping[row.lookup_key] = row.photo_url;
       }
     }
     return mapping;
   } catch (err) {
-    logger.error({ err }, "Unexpected error fetching member photos");
+    logger.error({ err }, "Error fetching member photos from Supabase table");
     return {};
   }
 }

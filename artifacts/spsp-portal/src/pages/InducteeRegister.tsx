@@ -7,6 +7,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Checkbox } from "@/components/ui/checkbox";
 import { useToast } from "@/hooks/use-toast";
 import { SlidingTopBanner } from "@/components/SlidingTopBanner";
+import { PublicHeader } from "@/components/PublicHeader";
 import { 
   Upload, 
   Image as ImageIcon, 
@@ -180,20 +181,13 @@ export default function InducteeRegister() {
       <SlidingTopBanner />
 
       {/* Top Header */}
-      <header className="bg-[#071e50] text-white border-b border-blue-900 shadow-sm py-4 px-6 sticky top-0 z-40">
-        <div className="max-w-4xl mx-auto flex items-center justify-between">
-          <Link href="/" className="flex items-center gap-3">
-            <img src={`${basePath}/logo.jpeg`} alt="SPSP" className="h-10 w-10 bg-white rounded p-1 object-contain" />
-            <div>
-              <div className="font-bold text-base leading-tight tracking-wide">Society for Peace Studies and Practice</div>
-              <div className="text-[11px] text-amber-400 font-medium">National Registry</div>
-            </div>
-          </Link>
-          <Button asChild variant="ghost" className="text-xs text-slate-200 hover:text-white hover:bg-white/10">
-            <Link href="/">Back to Home</Link>
-          </Button>
-        </div>
-      </header>
+      <PublicHeader
+        variant="navy"
+        subtitle="National Registry"
+        backHref="/"
+        backLabel="Back to Home"
+        maxWidthClass="max-w-4xl"
+      />
 
       {/* Main Container */}
       <main className="flex-1 max-w-2xl mx-auto w-full p-4 sm:p-6 md:py-10">
@@ -285,13 +279,13 @@ export default function InducteeRegister() {
         ) : (
           <div className="bg-white rounded-2xl shadow-xl border border-slate-200 overflow-hidden">
             {/* Header Banner */}
-            <div className="bg-gradient-to-r from-[#071e50] via-[#0b2b6f] to-[#071e50] text-white p-6 sm:p-8 relative overflow-hidden">
+            <div className="bg-gradient-to-r from-[#071e50] via-[#0b2b6f] to-[#071e50] text-white p-5 sm:p-8 relative overflow-hidden">
               <div className="relative z-10 space-y-2">
                 <div className="flex items-center gap-2 text-amber-400 text-xs font-bold uppercase tracking-wider">
                   <Sparkles className="h-4 w-4" />
                   Official Inductee Registration Form
                 </div>
-                <h1 className="text-2xl sm:text-3xl font-extrabold text-white">
+                <h1 className="text-xl sm:text-3xl font-extrabold text-white">
                   Membership Certification &amp; Data Capture
                 </h1>
                 <p className="text-xs sm:text-sm text-slate-200 max-w-lg leading-relaxed">
@@ -301,7 +295,7 @@ export default function InducteeRegister() {
             </div>
 
             {/* Form */}
-            <form onSubmit={handleSubmit} className="p-6 sm:p-8 space-y-6">
+            <form onSubmit={handleSubmit} className="p-4 sm:p-8 space-y-6">
               
               {/* Full Name */}
               <div className="space-y-1.5">
@@ -542,7 +536,7 @@ export default function InducteeRegister() {
                       />
                     </div>
 
-                    <div className="grid grid-cols-2 gap-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div className="space-y-1">
                         <Label className="text-xs font-semibold text-slate-800">
                           City / Town *
