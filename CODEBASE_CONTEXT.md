@@ -97,7 +97,7 @@ Migrations live in `supabase/migrations/` (`001` through `005`; run in Supabase 
 - **`serial.ts`**: `getNextSerial`, `getNextSerialBatch`, `getCurrentMaxSerial` using RPCs + paginated `getMaxSerialByCode` fallback + `ensureSerialNotTaken`.
 - **`photoStorage.ts` & `imageOptimizer.ts`**: Headshot URL normalization, compression, and upload to `member-photos`.
 - **`dataStore.ts`**: Supabase CRUD + mappers for `inductee_submissions`, `hardcopy_orders` (including `fulfilledAt` archive timestamp and dedicated `receipt_url`), and `member_photos`.
-- **`membershipApplications.ts`**: `MEMBERSHIP_APPLICATION_CATEGORIES`, `MEMBERSHIP_APPLICATION_FEES` (`10000`, `50000`, `70000`), Zod validation schemas, magic-byte check `parseAndValidatePaymentEvidence`, `uploadPaymentEvidence`, and `membership_applications` CRUD helpers.
+- **`membershipApplications.ts`**: `MEMBERSHIP_APPLICATION_CATEGORIES`, `MEMBERSHIP_APPLICATION_FEES` (`15000`, `50000`, `70000`), Zod validation schemas, magic-byte check `parseAndValidatePaymentEvidence`, `uploadPaymentEvidence`, and `membership_applications` CRUD helpers.
 - **`email.ts` & `confEmail.ts`**: Certificate, hardcopy notification, conference download, membership application confirmation (`sendMembershipApplicationConfirmationEmail`), and pre-induction training/next-batch induction notice (`sendTrainingAndInductionNotificationEmail`) emails.
 
 ### API Route Inventory (`artifacts/api-server/src/routes/`, mounted under `/api`)
@@ -155,7 +155,7 @@ Migrations live in `supabase/migrations/` (`001` through `005`; run in Supabase 
 ### Route & Page Map (`App.tsx`)
 - **Public Routes**:
   - `/` (`Home.tsx`) — portal landing, Join SPSP CTA, verification search, hardcopy order modal.
-  - `/join`, `/apply`, `/membership/apply` (`MembershipApply.tsx`) — prospective member registration form restricted to `Student Member` (`₦10,000`), `Associate Member` (`₦50,000`), `Full Member` (`₦70,000`), First Bank (`2009241840`, *Society for Peace Studies and Practice*) transfer instructions, mandatory receipt upload, and confirmation screen.
+  - `/join`, `/apply`, `/membership/apply` (`MembershipApply.tsx`) — prospective member registration form restricted to `Student Member` (`₦15,000`), `Associate Member` (`₦50,000`), `Full Member` (`₦70,000`), First Bank (`2009241840`, *Society for Peace Studies and Practice*) transfer instructions, mandatory receipt upload, and confirmation screen.
   - `/sign-in/*?` (`SignIn.tsx`), `/inductees/register` (`InducteeRegister.tsx`), `/verify/*?` (`VerifyCertificate.tsx`), `/conference/register` (`ConferenceNewCertificate.tsx`), `/conference/download/:token` (`ConferenceCertDownload.tsx`), `/conference/verify/*?` (`ConferenceVerify.tsx`), `/support`, `/corrections`, `/claim` (`CertificateSupport.tsx`).
 - **Admin Routes (`AdminLayout`)**:
   - `/admin/dashboard` (`Dashboard.tsx`), `/admin/certificates` (`Certificates.tsx`), `/admin/certificates/new` (`NewCertificate.tsx`), `/admin/certificates/bulk` (`BulkGenerate.tsx`), `/admin/certificates/:id` (`CertificateDetail.tsx`), `/admin/certificates/:id/edit` (`EditCertificate.tsx`).

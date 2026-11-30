@@ -42,7 +42,7 @@ const CATEGORY_TIERS: Array<{
   {
     value: "Student Member",
     label: "Student Member (SM)",
-    fee: 10000,
+    fee: 15000,
     summary: "Undergraduate & postgraduate students in Peace, Security, Strategic, or Conflict Studies.",
   },
   {

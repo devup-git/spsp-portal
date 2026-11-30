@@ -104,7 +104,7 @@ interface EvidencePreviewState {
 }
 
 const CATEGORY_FEE_MAP: Record<MembershipApplicationCategory, number> = {
-  "Student Member": 10000,
+  "Student Member": 15000,
   "Associate Member": 50000,
   "Full Member": 70000,
 };
@@ -618,7 +618,7 @@ export default function MembershipApplications() {
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">All Categories</SelectItem>
-                <SelectItem value="Student Member">Student Member (₦10,000)</SelectItem>
+                <SelectItem value="Student Member">Student Member (₦15,000)</SelectItem>
                 <SelectItem value="Associate Member">Associate Member (₦50,000)</SelectItem>
                 <SelectItem value="Full Member">Full Member (₦70,000)</SelectItem>
               </SelectContent>

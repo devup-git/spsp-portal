@@ -18,7 +18,7 @@ describe("membershipApplications schema, fees & payment evidence validation", ()
       "Associate Member",
       "Full Member",
     ]);
-    assert.equal(MEMBERSHIP_APPLICATION_FEES["Student Member"], 10000);
+    assert.equal(MEMBERSHIP_APPLICATION_FEES["Student Member"], 15000);
     assert.equal(MEMBERSHIP_APPLICATION_FEES["Associate Member"], 50000);
     assert.equal(MEMBERSHIP_APPLICATION_FEES["Full Member"], 70000);
   });

@@ -13,7 +13,7 @@ export const MEMBERSHIP_APPLICATION_CATEGORIES = [
 export type MembershipApplicationCategory = (typeof MEMBERSHIP_APPLICATION_CATEGORIES)[number];
 
 export const MEMBERSHIP_APPLICATION_FEES: Record<MembershipApplicationCategory, number> = {
-  "Student Member": 10000,
+  "Student Member": 15000,
   "Associate Member": 50000,
   "Full Member": 70000,
 };
