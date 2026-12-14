@@ -146,7 +146,7 @@ Migrations live in `supabase/migrations/` (`001` through `006`; run in Supabase 
   - `lib/utils.ts` (`cn`)
 - **Hooks**: `hooks/use-toast.ts`, `hooks/usePersistedTableState.ts`.
 - **Shared Components**:
-  - `components/PublicHeader.tsx` (`variant?: "dark" | "navy"`, `mode?: "home" | "standalone"`, enforces standalone public pages with zero cross-page links and restricts `/` non-admin nav links exclusively to Join `/join` & Corrections `/support`, while authorized admins see full navigation links)
+  - `components/PublicHeader.tsx` (`variant?: "dark" | "navy"`, `mode?: "home" | "standalone"`, enforces standalone public pages with zero public cross-page links, restricts `/` non-admin nav links to Join `/join` & Corrections `/support`, and keeps the `Admin Login` / `Admin Portal` button accessible in header/drawer so admins can sign in anytime)
   - `components/DuplicateSubmissionNotice.tsx` (`EditModeBanner` & `DuplicateConflictBanner` with private edit-link email recovery) & `lib/editTokenStorage.ts` (`localStorage` + `?edit=<token>` URL helpers)
   - `components/PassportPhoto.tsx`, `components/SlidingTopBanner.tsx`, `components/Sidebar.tsx`
   - `components/TablePagination.tsx` (`variant?: "light" | "dark"`, defaults to `"light"` for crisp contrast on `AdminLayout` tables)
@@ -157,7 +157,7 @@ Migrations live in `supabase/migrations/` (`001` through `006`; run in Supabase 
 
 ### Route & Page Map (`App.tsx`)
 - **Public Routes (Standalone Isolation & Single-Submission Edit Mode)**:
-  - `/` (`Home.tsx`) — portal landing displaying only Join (`/join`) and Corrections (`/support`) links to non-admins; hides example lookup links, Inductee Portal link, and Admin Login link unless `isAdmin`; edit-capable hardcopy order dialog.
+  - `/` (`Home.tsx`) — portal landing displaying Join (`/join`), Corrections (`/support`), and `Admin Login` (`/admin/dashboard`) to non-admins; hides example lookup links and Inductee Portal link unless `isAdmin`; edit-capable hardcopy order dialog.
   - `/join`, `/apply`, `/membership/apply` (`MembershipApply.tsx`) — standalone prospective member registration form restricted to `Student Member` (`₦15,000`), `Associate Member` (`₦50,000`), `Full Member` (`₦70,000`), First Bank (`2009241840`, *Society for Peace Studies and Practice*) transfer instructions, mandatory receipt upload, and single-submission Edit Mode (`?edit=<token>` / `localStorage` + `409` resend-edit-link).
   - `/join/confirm/:token`, `/applications/confirm/:token` (`MembershipApplicationConfirmDate.tsx`) — standalone applicant date-confirmation page displaying Admin-approved date options with initial confirm (`POST`) and subsequent edit-only (`PATCH`).
   - `/sign-in/*?` (`SignIn.tsx`), `/inductees/register` (`InducteeRegister.tsx`, standalone + edit mode), `/verify/*?` (`VerifyCertificate.tsx`, standalone + edit-mode hardcopy order), `/conference/register` (`ConferenceNewCertificate.tsx`, standalone + edit mode for non-admins), `/conference/download/:token` (`ConferenceCertDownload.tsx`), `/conference/verify/*?` (`ConferenceVerify.tsx`, standalone), `/support`, `/corrections`, `/claim` (`CertificateSupport.tsx`, standalone + edit mode).

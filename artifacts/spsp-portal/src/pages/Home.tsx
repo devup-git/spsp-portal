@@ -696,6 +696,9 @@ export default function Home() {
             <Link href="/support" className="hover:text-amber-400 transition-colors">
               Corrections &amp; Claims
             </Link>
+            <Link href="/admin/dashboard" className="hover:text-amber-400 transition-colors">
+              {isSignedIn || isAdmin ? "Admin Portal" : "Admin Login"}
+            </Link>
             {isAdmin && (
               <>
                 <a href="https://spsp.org.ng" target="_blank" rel="noreferrer" className="hover:text-amber-400 transition-colors flex items-center gap-1">
@@ -703,9 +706,6 @@ export default function Home() {
                 </a>
                 <Link href="/inductees/register" className="hover:text-amber-400 transition-colors">
                   Inductees Portal
-                </Link>
-                <Link href="/admin/dashboard" className="hover:text-amber-400 transition-colors">
-                  Secretariat Login
                 </Link>
               </>
             )}

@@ -85,66 +85,82 @@ export function PublicHeader({
           </div>
         )}
 
-        {/* Desktop Navigation — Restricted on public site; standalone pages render zero cross-page links unless admin */}
-        {!showStandalonePublicHeader && (
-          <nav className="hidden md:flex items-center gap-2 lg:gap-2.5 shrink-0">
-            {isAdmin && backHref && backLabel && (
+        {/* Desktop Navigation — Restricted on public site; Admin Login always available so admins can sign in */}
+        <nav className="hidden md:flex items-center gap-2 lg:gap-2.5 shrink-0">
+          {isAdmin && backHref && backLabel && (
+            <Button
+              asChild
+              variant="ghost"
+              className="text-slate-200 hover:text-white hover:bg-white/10 text-xs"
+            >
+              <Link href={backHref}>
+                <ArrowLeft className="mr-1.5 h-3.5 w-3.5" />
+                {backLabel}
+              </Link>
+            </Button>
+          )}
+          {!showStandalonePublicHeader && (
+            <>
               <Button
                 asChild
-                variant="ghost"
-                className="text-slate-200 hover:text-white hover:bg-white/10 text-xs"
+                variant="outline"
+                className="border-emerald-500/40 bg-transparent text-emerald-300 hover:bg-emerald-500/10 hover:text-emerald-200 text-xs font-semibold"
               >
-                <Link href={backHref}>
-                  <ArrowLeft className="mr-1.5 h-3.5 w-3.5" />
-                  {backLabel}
-                </Link>
+                <Link href="/join">Join SPSP</Link>
               </Button>
-            )}
-            <Button
-              asChild
-              variant="outline"
-              className="border-emerald-500/40 bg-transparent text-emerald-300 hover:bg-emerald-500/10 hover:text-emerald-200 text-xs font-semibold"
-            >
-              <Link href="/join">Join SPSP</Link>
-            </Button>
-            <Button
-              asChild
-              variant="outline"
-              className="border-amber-500/30 bg-transparent text-amber-300 hover:bg-amber-500/10 hover:text-amber-200 text-xs"
-            >
-              <Link href="/support">Corrections &amp; Claims</Link>
-            </Button>
-            {isAdmin && (
-              <>
-                <Button
-                  asChild
-                  variant="outline"
-                  className="hidden lg:inline-flex border-white/20 bg-transparent text-slate-200 hover:bg-white/10 hover:text-white text-xs"
-                >
-                  <Link href="/inductees/register">Inductee Registration</Link>
-                </Button>
-                <Button
-                  asChild
-                  variant="outline"
-                  className="hidden lg:inline-flex border-white/20 bg-transparent text-slate-200 hover:bg-white/10 hover:text-white text-xs"
-                >
-                  <Link href="/conference/verify">Conference Verify</Link>
-                </Button>
-                <Button
-                  asChild
-                  className="bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-bold text-xs shadow-md"
-                >
-                  <Link href="/admin/dashboard">
-                    {isSignedIn || isAdmin ? "Admin Portal" : "Admin Login"}
-                  </Link>
-                </Button>
-              </>
-            )}
-          </nav>
-        )}
+              <Button
+                asChild
+                variant="outline"
+                className="border-amber-500/30 bg-transparent text-amber-300 hover:bg-amber-500/10 hover:text-amber-200 text-xs"
+              >
+                <Link href="/support">Corrections &amp; Claims</Link>
+              </Button>
+            </>
+          )}
+          {isAdmin && (
+            <>
+              <Button
+                asChild
+                variant="outline"
+                className="hidden lg:inline-flex border-white/20 bg-transparent text-slate-200 hover:bg-white/10 hover:text-white text-xs"
+              >
+                <Link href="/inductees/register">Inductee Registration</Link>
+              </Button>
+              <Button
+                asChild
+                variant="outline"
+                className="hidden lg:inline-flex border-white/20 bg-transparent text-slate-200 hover:bg-white/10 hover:text-white text-xs"
+              >
+                <Link href="/conference/verify">Conference Verify</Link>
+              </Button>
+            </>
+          )}
+          <Button
+            asChild
+            className="bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-bold text-xs shadow-md"
+          >
+            <Link href="/admin/dashboard">
+              <LogIn className="mr-1.5 h-3.5 w-3.5" />
+              {isSignedIn || isAdmin ? "Admin Portal" : "Admin Login"}
+            </Link>
+          </Button>
+        </nav>
 
-        {/* Mobile Hamburger Menu — Only shown on public home (Join & Corrections only) or to Admins */}
-        {!showStandalonePublicHeader && (
+        {/* Mobile Actions & Drawer */}
+        {showStandalonePublicHeader ? (
+          <div className="flex md:hidden items-center gap-2 shrink-0">
+            <Button
+              asChild
+              size="sm"
+              className="h-10 px-3 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-bold text-xs rounded-lg shadow-sm"
+            >
+              <Link href="/admin/dashboard">
+                <LogIn className="mr-1.5 h-3.5 w-3.5" />
+                {isSignedIn || isAdmin ? "Admin" : "Admin Login"}
+              </Link>
+            </Button>
+          </div>
+        ) : (
           <div className="flex md:hidden items-center gap-2 shrink-0">
             <Button
               asChild
@@ -261,20 +277,18 @@ export function PublicHeader({
                   )}
                 </div>
 
-                {isAdmin && (
-                  <div className="p-4 border-t border-white/10">
-                    <Button
-                      asChild
-                      className="w-full min-h-[44px] bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-bold text-sm"
-                      onClick={() => setDrawerOpen(false)}
-                    >
-                      <Link href="/admin/dashboard">
-                        <LogIn className="mr-2 h-4 w-4" />
-                        Open Admin Portal
-                      </Link>
-                    </Button>
-                  </div>
-                )}
+                <div className="p-4 border-t border-white/10">
+                  <Button
+                    asChild
+                    className="w-full min-h-[44px] bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-bold text-sm"
+                    onClick={() => setDrawerOpen(false)}
+                  >
+                    <Link href="/admin/dashboard">
+                      <LogIn className="mr-2 h-4 w-4" />
+                      {isSignedIn || isAdmin ? "Open Admin Portal" : "Secretariat Admin Login"}
+                    </Link>
+                  </Button>
+                </div>
               </SheetContent>
             </Sheet>
           </div>
