@@ -109,13 +109,11 @@ export default function ConferenceVerify() {
       <div className="relative z-10 w-full max-w-lg">
         {/* Header Branding */}
         <div className="text-center mb-8">
-          <Link href="/">
-            <img
-              src={`${basePath}/logo.jpeg`}
-              alt="SPSP Logo"
-              className="h-16 w-16 mx-auto bg-white rounded-xl p-1.5 shadow-xl shadow-black/20 object-contain mb-4 cursor-pointer hover:scale-105 transition-transform"
-            />
-          </Link>
+          <img
+            src={`${basePath}/logo.jpeg`}
+            alt="SPSP Logo"
+            className="h-16 w-16 mx-auto bg-white rounded-xl p-1.5 shadow-xl shadow-black/20 object-contain mb-4"
+          />
           <h2 className="text-white/90 text-sm font-semibold tracking-widest uppercase">
             Society for Peace Studies and Practice
           </h2>
@@ -172,19 +170,26 @@ export default function ConferenceVerify() {
                   )}
                 </p>
               </div>
-              <div className="flex flex-col sm:flex-row gap-2 justify-center pt-2">
-                <Link href={isSuperAdmin ? "/" : "/conference/register"}>
-                  <Button variant="outline" className="border-white/20 text-white hover:bg-white/10 w-full sm:w-auto">
-                    <ArrowLeft className="h-4 w-4 mr-2" />
-                    {isSuperAdmin ? "Back to Portal" : "Conference Register"}
-                  </Button>
-                </Link>
-                <Link href="/support">
-                  <Button variant="secondary" className="bg-teal-500/20 text-teal-300 hover:bg-teal-500/30 w-full sm:w-auto">
-                    Submit Correction Request
-                  </Button>
-                </Link>
-              </div>
+              {isSuperAdmin && (
+                <div className="flex flex-col sm:flex-row gap-2 justify-center pt-2">
+                  <Link href="/">
+                    <Button variant="outline" className="border-white/20 text-white hover:bg-white/10 w-full sm:w-auto">
+                      <ArrowLeft className="h-4 w-4 mr-2" />
+                      Back to Portal
+                    </Button>
+                  </Link>
+                  <Link href="/conference/register">
+                    <Button variant="outline" className="border-white/20 text-white hover:bg-white/10 w-full sm:w-auto">
+                      Conference Register
+                    </Button>
+                  </Link>
+                  <Link href="/support">
+                    <Button variant="secondary" className="bg-teal-500/20 text-teal-300 hover:bg-teal-500/30 w-full sm:w-auto">
+                      Submit Correction Request
+                    </Button>
+                  </Link>
+                </div>
+              )}
             </div>
           ) : (
             <>
@@ -280,11 +285,13 @@ export default function ConferenceVerify() {
                       <Download className="h-4 w-4 mr-2" /> Download A4 Portrait PDF
                     </Button>
                   </a>
-                  <Link href="/support" className="flex-1">
-                    <Button variant="outline" className="w-full min-h-[44px] border-white/10 text-white/80 hover:bg-white/10 hover:text-white">
-                      Need Corrections?
-                    </Button>
-                  </Link>
+                  {isSuperAdmin && (
+                    <Link href="/support" className="flex-1">
+                      <Button variant="outline" className="w-full min-h-[44px] border-white/10 text-white/80 hover:bg-white/10 hover:text-white">
+                        Need Corrections?
+                      </Button>
+                    </Link>
+                  )}
                 </div>
               </div>
             </>

@@ -36,11 +36,16 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
 import { SlidingTopBanner } from "@/components/SlidingTopBanner";
+import { useAuth } from "@/components/SupabaseAuthProvider";
+import { EditModeBanner, DuplicateConflictBanner } from "@/components/DuplicateSubmissionNotice";
+import { getInitialEditToken, persistEditToken } from "@/lib/editTokenStorage";
 
 export default function VerifyCertificate() {
   const params = useParams<any>();
   const [location, setLocation] = useLocation();
+  const { isAdmin } = useAuth();
   const { toast } = useToast();
+  const HARDCOPY_TOKEN_KEY = "spsp_hardcopy_edit_token";
   const basePath = import.meta.env.BASE_URL.replace(/\/$/, "");
 
   // Search input state for direct searches on this page
@@ -68,6 +73,8 @@ export default function VerifyCertificate() {
   const [orderModalOpen, setOrderModalOpen] = useState(false);
   const [isSubmittingOrder, setIsSubmittingOrder] = useState(false);
   const [receiptData, setReceiptData] = useState<string | null>(null);
+  const [orderEditToken, setOrderEditToken] = useState<string | null>(null);
+  const [orderConflictError, setOrderConflictError] = useState<string | null>(null);
   const [orderForm, setOrderForm] = useState({
     deliveryAddress: "",
     city: "",
@@ -75,6 +82,31 @@ export default function VerifyCertificate() {
     phone: "",
     deliveryNotes: "",
   });
+
+  useEffect(() => {
+    if (!orderModalOpen) return;
+    const savedToken = getInitialEditToken(HARDCOPY_TOKEN_KEY);
+    if (!savedToken) return;
+    (async () => {
+      try {
+        const res = await fetch(`/api/orders/hardcopy/by-token/${encodeURIComponent(savedToken)}`);
+        if (!res.ok) return;
+        const json = await res.json();
+        const ord = json.order;
+        if (!ord || ord.dispatchStatus === "dispatched" || ord.dispatchStatus === "delivered") return;
+        setOrderEditToken(savedToken);
+        setOrderForm({
+          deliveryAddress: ord.deliveryAddress || "",
+          city: ord.city || "",
+          state: ord.state || "",
+          phone: ord.phone || "",
+          deliveryNotes: ord.deliveryNotes || "",
+        });
+      } catch {
+        // Ignore stale token
+      }
+    })();
+  }, [orderModalOpen]);
 
   const handleManualSearch = (e: React.FormEvent) => {
     e.preventDefault();
@@ -160,24 +192,49 @@ export default function VerifyCertificate() {
 
     setIsSubmittingOrder(true);
     try {
-      const res = await fetch("/api/orders/hardcopy", {
-        method: "POST",
+      const endpoint = orderEditToken
+        ? `/api/orders/hardcopy/by-token/${encodeURIComponent(orderEditToken)}`
+        : "/api/orders/hardcopy";
+      const res = await fetch(endpoint, {
+        method: orderEditToken ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          certificateId: data.certificate.id,
-          verificationCode: data.certificate.verificationCode,
-          membershipNumber: data.certificate.membershipNumber,
-          recipientName: data.certificate.fullName,
-          category: data.certificate.membershipCategory,
-          receiptUrl: receiptData,
-          ...orderForm,
-        })
+        body: JSON.stringify(
+          orderEditToken
+            ? {
+                recipientName: data.certificate.fullName,
+                ...(receiptData ? { receiptUrl: receiptData } : {}),
+                ...orderForm,
+              }
+            : {
+                certificateId: data.certificate.id,
+                verificationCode: data.certificate.verificationCode,
+                membershipNumber: data.certificate.membershipNumber,
+                recipientName: data.certificate.fullName,
+                category: data.certificate.membershipCategory,
+                receiptUrl: receiptData,
+                ...orderForm,
+              },
+        ),
       });
       const resData = await res.json();
       if (res.ok) {
-        toast({ title: "Hard copy certificate order received! The Secretariat will arrange nationwide courier dispatch." });
+        const savedToken = resData.editToken || resData.order?.editToken || orderEditToken;
+        if (savedToken) {
+          persistEditToken(HARDCOPY_TOKEN_KEY, savedToken);
+          setOrderEditToken(savedToken);
+        }
+        toast({
+          title: orderEditToken
+            ? "Hard copy certificate order updated!"
+            : "Hard copy certificate order received! The Secretariat will arrange nationwide courier dispatch.",
+        });
         setOrderModalOpen(false);
         setReceiptData(null);
+      } else if (res.status === 409) {
+        setOrderConflictError(
+          resData.error ||
+            "An active hardcopy order already exists for this certificate. Duplicate orders are not permitted.",
+        );
       } else {
         toast({ title: resData.error || "Failed to place order", variant: "destructive" });
       }
@@ -195,11 +252,12 @@ export default function VerifyCertificate() {
 
       {/* Header */}
       <PublicHeader
+        mode="standalone"
         variant="dark"
         brandTitle="SPSP National Registry"
         subtitle="Official Credential Verification"
-        backHref="/"
-        backLabel="Search Registry"
+        backHref={isAdmin ? "/" : undefined}
+        backLabel={isAdmin ? "Search Registry" : undefined}
         maxWidthClass="max-w-4xl"
       />
 
@@ -251,24 +309,26 @@ export default function VerifyCertificate() {
                 </Button>
               </form>
 
-              <div className="pt-6 border-t border-slate-800/80">
-                <p className="text-xs text-slate-400 mb-2.5 font-medium">Quick example lookups:</p>
-                <div className="flex flex-wrap items-center justify-center gap-2">
-                  {["SPSP-SM-2026-0013", "SPSP-SM-2026-0014", "SPSP-SM-2026-0015"].map((ex) => (
-                    <button
-                      key={ex}
-                      type="button"
-                      onClick={() => {
-                        setSearchInput(ex);
-                        setLocation(`/verify/${ex}`);
-                      }}
-                      className="px-3 py-1 text-xs rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 font-mono border border-slate-700 transition-colors cursor-pointer"
-                    >
-                      {ex}
-                    </button>
-                  ))}
+              {isAdmin && (
+                <div className="pt-6 border-t border-slate-800/80">
+                  <p className="text-xs text-slate-400 mb-2.5 font-medium">Quick example lookups:</p>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    {["SPSP-SM-2026-0013", "SPSP-SM-2026-0014", "SPSP-SM-2026-0015"].map((ex) => (
+                      <button
+                        key={ex}
+                        type="button"
+                        onClick={() => {
+                          setSearchInput(ex);
+                          setLocation(`/verify/${ex}`);
+                        }}
+                        className="px-3 py-1 text-xs rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 font-mono border border-slate-700 transition-colors cursor-pointer"
+                      >
+                        {ex}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
           </div>
         ) : isError || !data?.found || !data.certificate ? (
@@ -299,11 +359,13 @@ export default function VerifyCertificate() {
               </Button>
             </form>
 
-            <div className="pt-2">
-              <Button asChild variant="ghost" size="sm" className="text-slate-400 hover:text-white">
-                <Link href="/">← Return to Home</Link>
-              </Button>
-            </div>
+            {isAdmin && (
+              <div className="pt-2">
+                <Button asChild variant="ghost" size="sm" className="text-slate-400 hover:text-white">
+                  <Link href="/">← Return to Home</Link>
+                </Button>
+              </div>
+            )}
           </div>
         ) : (
           <div className="space-y-6 animate-in fade-in zoom-in-95 duration-300">
@@ -442,6 +504,16 @@ export default function VerifyCertificate() {
                       </div>
                       <form onSubmit={handleCreateHardcopyOrder} className="flex flex-col flex-1 overflow-hidden text-left">
                         <div className="p-6 pt-3 overflow-y-auto flex-1 space-y-4">
+                          {orderEditToken && (
+                            <EditModeBanner
+                              tone="dark"
+                              title="Edit Mode — Existing Hardcopy Order"
+                              description="You already have an active framed certificate dispatch order. Update your delivery details or receipt below."
+                            />
+                          )}
+                          {orderConflictError && (
+                            <DuplicateConflictBanner tone="dark" message={orderConflictError} />
+                          )}
                           {/* Official Bank Payment Card */}
                           <div className="bg-amber-500/10 border border-amber-500/30 rounded-xl p-3.5 text-xs space-y-2.5">
                             <div className="font-bold text-amber-400 flex items-center gap-1.5 text-xs uppercase tracking-wider">
@@ -538,7 +610,13 @@ export default function VerifyCertificate() {
                             Cancel
                           </Button>
                           <Button type="submit" disabled={isSubmittingOrder} className="w-full sm:w-auto min-h-[44px] bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-bold shadow-lg">
-                            {isSubmittingOrder ? "Submitting Order..." : "Confirm Framed Certificate Order"}
+                            {isSubmittingOrder
+                              ? orderEditToken
+                                ? "Saving Order Updates..."
+                                : "Submitting Order..."
+                              : orderEditToken
+                              ? "Save Updated Order"
+                              : "Confirm Framed Certificate Order"}
                           </Button>
                         </DialogFooter>
                       </form>

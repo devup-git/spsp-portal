@@ -1,6 +1,8 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { AdminLayout } from "@/components/AdminLayout";
 import { useAuth } from "@/components/SupabaseAuthProvider";
+import { EditModeBanner, DuplicateConflictBanner } from "@/components/DuplicateSubmissionNotice";
+import { getInitialEditToken, persistEditToken, syncEditTokenToUrl } from "@/lib/editTokenStorage";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -33,6 +35,7 @@ import { authFetch } from "@/lib/authFetch";
 
 const API_BASE = "/api";
 const basePath = import.meta.env.BASE_URL.replace(/\/$/, "");
+const CONF_EDIT_TOKEN_KEY = "spsp_conference_edit_token";
 
 const CONFERENCE_ROLES = [
   { id: "presenter", label: "Paper Presenter", defaultPaper: "" },
@@ -73,6 +76,66 @@ export default function ConferenceNewCertificate() {
   const [createdCert, setCreatedCert] = useState<CreatedCertificate | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
   const [showPreview, setShowPreview] = useState(true);
+  const [editToken, setEditToken] = useState<string | null>(null);
+  const [loadingExisting, setLoadingExisting] = useState(false);
+  const [duplicateConflict, setDuplicateConflict] = useState<{
+    message: string;
+    canResendEditLink?: boolean;
+  } | null>(null);
+  const [resendingLink, setResendingLink] = useState(false);
+  const [resendSent, setResendSent] = useState(false);
+
+  const isEditMode = !isSuperAdmin && Boolean(editToken);
+
+  useEffect(() => {
+    if (isSuperAdmin) return;
+    const token = getInitialEditToken(CONF_EDIT_TOKEN_KEY);
+    if (!token) return;
+    setLoadingExisting(true);
+    (async () => {
+      try {
+        const res = await fetch(`${API_BASE}/conference/participants/submission/${encodeURIComponent(token)}`);
+        if (!res.ok) return;
+        const data = await res.json();
+        const p = data.participant;
+        if (!p) return;
+        setEditToken(token);
+        setForm((prev) => ({
+          ...prev,
+          fullName: p.fullName || "",
+          email: p.email || "",
+          paperTitle: p.paperTitle || "",
+        }));
+      } catch {
+        // Ignore unavailable token
+      } finally {
+        setLoadingExisting(false);
+      }
+    })();
+  }, [isSuperAdmin]);
+
+  const handleResendEditLink = async () => {
+    if (!form.email.trim()) return;
+    setResendingLink(true);
+    try {
+      const res = await fetch(`${API_BASE}/conference/participants/resend-edit-link`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: form.email.trim().toLowerCase() }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setResendSent(true);
+        toast({ title: "Edit Link Sent", description: data.message });
+      } else {
+        toast({ title: data.error || "Failed to send edit link", variant: "destructive" });
+      }
+    } catch {
+      toast({ title: "Network error sending edit link", variant: "destructive" });
+    } finally {
+      setResendingLink(false);
+    }
+  };
 
   const handleNameChange = (val: string) => {
     setForm(prev => ({
@@ -106,9 +169,13 @@ export default function ConferenceNewCertificate() {
     }
 
     setLoading(true);
+    setDuplicateConflict(null);
     try {
-      const res = await authFetch(`${API_BASE}/conference/participants`, {
-        method: "POST",
+      const endpoint = isEditMode
+        ? `${API_BASE}/conference/participants/submission/${encodeURIComponent(editToken!)}`
+        : `${API_BASE}/conference/participants`;
+      const res = await authFetch(endpoint, {
+        method: isEditMode ? "PATCH" : "POST",
         headers: {
           "Content-Type": "application/json",
         },
@@ -123,15 +190,31 @@ export default function ConferenceNewCertificate() {
 
       if (res.ok) {
         const data = await res.json();
-        setCreatedCert(data);
+        const participant = data.participant || data;
+        const returnedToken = data.editToken || participant?.editToken || editToken;
+        if (!isSuperAdmin && returnedToken) {
+          persistEditToken(CONF_EDIT_TOKEN_KEY, returnedToken);
+          syncEditTokenToUrl(returnedToken);
+          setEditToken(returnedToken);
+        }
+        setCreatedCert(participant);
         toast({
-          title: "Certificate Issued Successfully!",
-          description: `Verification Code: ${data.verificationCode}`,
+          title: isEditMode ? "Registration Updated Successfully!" : "Certificate Issued Successfully!",
+          description: `Verification Code: ${participant.verificationCode}`,
         });
       } else {
         const err = await res.json().catch(() => ({}));
+        if (res.status === 409) {
+          setDuplicateConflict({
+            message:
+              err.error ||
+              "A conference registration already exists for this email or paper. Only editing is allowed.",
+            canResendEditLink: Boolean(err.canResendEditLink),
+          });
+          setResendSent(false);
+        }
         toast({
-          title: "Registration Failed",
+          title: res.status === 409 ? "Already Registered (Edit Only)" : "Registration Failed",
           description: err.error || "Unable to register participant or generate certificate.",
           variant: "destructive",
         });
@@ -343,10 +426,22 @@ export default function ConferenceNewCertificate() {
 
           {/* Footer Options */}
           <div className="border-t border-slate-200 pt-5 flex items-center justify-between flex-wrap gap-3">
-            <Button onClick={resetForm} variant="outline" className="gap-2 text-teal-800 border-teal-300 hover:bg-teal-50 font-bold">
-              <PlusCircle className="h-4 w-4" />
-              Register Another Participant
-            </Button>
+            {isSuperAdmin ? (
+              <Button onClick={resetForm} variant="outline" className="gap-2 text-teal-800 border-teal-300 hover:bg-teal-50 font-bold">
+                <PlusCircle className="h-4 w-4" />
+                Register Another Participant
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                onClick={() => setCreatedCert(null)}
+                variant="outline"
+                className="gap-2 text-teal-800 border-teal-300 hover:bg-teal-50 font-bold"
+              >
+                <RotateCcw className="h-4 w-4" />
+                Edit Registration Details
+              </Button>
+            )}
 
             {isSuperAdmin && (
               <Link href="/admin/conference/participants">
@@ -361,6 +456,23 @@ export default function ConferenceNewCertificate() {
         /* Main Conference Registration Form */
         <form onSubmit={handleSubmit} className="bg-white rounded-3xl border border-border shadow-md overflow-hidden space-y-0">
           <div className="p-6 sm:p-8 md:p-10 space-y-8">
+            {loadingExisting && (
+              <div className="flex items-center gap-2 text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+                <Loader2 className="h-4 w-4 animate-spin text-teal-700" />
+                Loading your existing conference registration...
+              </div>
+            )}
+            {isEditMode && <EditModeBanner />}
+            {duplicateConflict && (
+              <DuplicateConflictBanner
+                message={duplicateConflict.message}
+                email={form.email}
+                canResendEditLink={duplicateConflict.canResendEditLink}
+                onResendEditLink={handleResendEditLink}
+                resending={resendingLink}
+                resendSent={resendSent}
+              />
+            )}
 
             {/* Section 1: Participant Identity */}
             <div className="space-y-4">
@@ -513,11 +625,13 @@ export default function ConferenceNewCertificate() {
                   Cancel
                 </Button>
               </Link>
-            ) : (
+            ) : !isEditMode ? (
               <Button type="button" variant="ghost" onClick={resetForm} className="text-slate-500 hover:text-slate-800 gap-1.5">
                 <RotateCcw className="h-4 w-4" />
                 Clear Form
               </Button>
+            ) : (
+              <span className="text-xs text-slate-500">Editing your single conference entry</span>
             )}
 
             <Button
@@ -528,12 +642,12 @@ export default function ConferenceNewCertificate() {
               {loading ? (
                 <>
                   <Loader2 className="h-5 w-5 animate-spin" />
-                  Registering &amp; Generating Certificate PDF...
+                  {isEditMode ? "Saving Updated Details..." : "Registering & Generating Certificate PDF..."}
                 </>
               ) : (
                 <>
                   <GraduationCap className="h-5 w-5" />
-                  Register Participant &amp; Issue Certificate
+                  {isEditMode ? "Save Updated Conference Details" : "Register Participant & Issue Certificate"}
                 </>
               )}
             </Button>

@@ -4,9 +4,34 @@ import { logger } from "../lib/logger";
 import { requireAdmin } from "../middlewares/auth";
 import { publicFormRateLimiter } from "../middlewares/rateLimit";
 import { fetchAllRows } from "../lib/supabaseQuery";
+import { getAppBaseUrl, sendSubmissionEditLinkEmail } from "../lib/email";
 import { randomUUID } from "crypto";
 
 const router: IRouter = Router();
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function toPublicRequestView(row: any) {
+  return {
+    id: row.id,
+    requestType: row.request_type,
+    certificateType: row.certificate_type,
+    fullName: row.full_name,
+    email: row.email,
+    phone: row.phone ?? null,
+    membershipNumber: row.membership_number ?? null,
+    membershipCategory: row.membership_category ?? null,
+    conferenceCode: row.conference_code ?? null,
+    paperTitle: row.paper_title ?? null,
+    institution: row.institution ?? null,
+    yearInductedOrAttended: row.year_inducted_or_attended ?? null,
+    correctionDetails: row.correction_details,
+    evidenceUrl: row.evidence_url ?? null,
+    status: row.status,
+    editToken: row.edit_token,
+    createdAt: row.created_at ?? null,
+    updatedAt: row.updated_at ?? null,
+  };
+}
 
 // ── POST /requests — Public submission for recertification, missing certificates, corrections ─
 router.post("/requests", publicFormRateLimiter, async (req, res): Promise<void> => {
@@ -42,12 +67,38 @@ router.post("/requests", publicFormRateLimiter, async (req, res): Promise<void> 
       return;
     }
 
+    const normalizedEmail = email.trim().toLowerCase();
+    const resolvedRequestType = requestType || "correction";
+    const resolvedCertificateType = certificateType || "membership";
+
+    // Block duplicate open request for same email + requestType + certificateType
+    const { data: existingRows } = await supabase
+      .from("certificate_requests")
+      .select("id, edit_token")
+      .eq("email", normalizedEmail)
+      .eq("request_type", resolvedRequestType)
+      .eq("certificate_type", resolvedCertificateType)
+      .in("status", ["pending", "in_review"])
+      .limit(1);
+
+    if (existingRows && existingRows.length > 0) {
+      res.status(409).json({
+        error:
+          "You already have an active request of this type under review. Duplicate submissions are not permitted—please edit your existing request instead.",
+        code: "DUPLICATE_SUBMISSION",
+        canResendEditLink: true,
+      });
+      return;
+    }
+
+    const editToken = randomUUID();
     const payload = {
       id: randomUUID(),
-      request_type: requestType || "correction",
-      certificate_type: certificateType || "membership",
+      edit_token: editToken,
+      request_type: resolvedRequestType,
+      certificate_type: resolvedCertificateType,
       full_name: fullName.trim(),
-      email: email.trim().toLowerCase(),
+      email: normalizedEmail,
       phone: phone ? phone.trim() : null,
       membership_number: membershipNumber ? membershipNumber.trim() : null,
       membership_category: membershipCategory ? membershipCategory.trim() : null,
@@ -77,15 +128,168 @@ router.post("/requests", publicFormRateLimiter, async (req, res): Promise<void> 
       return;
     }
 
+    const persisted = dbData || payload;
     res.status(201).json({
       success: true,
       message: "Your request has been received by the SPSP Secretariat. You will be notified once reviewed.",
-      requestId: dbData?.id || payload.id,
-      request: dbData || payload,
+      requestId: persisted.id,
+      editToken: persisted.edit_token || editToken,
+      request: toPublicRequestView(persisted),
     });
   } catch (err: any) {
     logger.error({ err }, "Error processing certificate request");
     res.status(500).json({ error: err.message || "Failed to submit request" });
+  }
+});
+
+// ── GET /requests/submission/:token — Load Own Request for Edit Mode ───────────
+router.get("/requests/submission/:token", async (req, res): Promise<void> => {
+  try {
+    const token = String(req.params.token || "").trim();
+    if (!UUID_REGEX.test(token)) {
+      res.status(400).json({ error: "Invalid edit token" });
+      return;
+    }
+    const { data, error } = await supabase
+      .from("certificate_requests")
+      .select("*")
+      .eq("edit_token", token)
+      .maybeSingle();
+
+    if (error) throw error;
+    if (!data) {
+      res.status(404).json({ error: "Request submission not found for this edit link" });
+      return;
+    }
+    res.json({ request: toPublicRequestView(data) });
+  } catch (err: any) {
+    logger.error({ err }, "Error loading certificate request by edit token");
+    res.status(500).json({ error: err.message || "Failed to load request" });
+  }
+});
+
+// ── PATCH /requests/submission/:token — Edit Existing Request Only ────────────
+router.patch("/requests/submission/:token", publicFormRateLimiter, async (req, res): Promise<void> => {
+  try {
+    const token = String(req.params.token || "").trim();
+    if (!UUID_REGEX.test(token)) {
+      res.status(400).json({ error: "Invalid edit token" });
+      return;
+    }
+    const { data: existing, error: fetchErr } = await supabase
+      .from("certificate_requests")
+      .select("*")
+      .eq("edit_token", token)
+      .maybeSingle();
+
+    if (fetchErr) throw fetchErr;
+    if (!existing) {
+      res.status(404).json({ error: "Request submission not found for this edit link" });
+      return;
+    }
+    if (existing.status === "resolved" || existing.status === "rejected") {
+      res.status(409).json({ error: `This request has already been marked ${existing.status} and can no longer be edited.` });
+      return;
+    }
+
+    const {
+      requestType,
+      certificateType,
+      fullName,
+      email,
+      phone,
+      membershipNumber,
+      membershipCategory,
+      conferenceCode,
+      paperTitle,
+      institution,
+      yearInductedOrAttended,
+      correctionDetails,
+      evidenceUrl,
+    } = req.body;
+
+    const updatePayload: Record<string, any> = {
+      updated_at: new Date().toISOString(),
+    };
+    if (requestType) updatePayload.request_type = requestType;
+    if (certificateType) updatePayload.certificate_type = certificateType;
+    if (typeof fullName === "string" && fullName.trim()) updatePayload.full_name = fullName.trim();
+    if (typeof email === "string" && email.includes("@")) updatePayload.email = email.trim().toLowerCase();
+    if (phone !== undefined) updatePayload.phone = phone ? String(phone).trim() : null;
+    if (membershipNumber !== undefined) updatePayload.membership_number = membershipNumber ? String(membershipNumber).trim() : null;
+    if (membershipCategory !== undefined) updatePayload.membership_category = membershipCategory ? String(membershipCategory).trim() : null;
+    if (conferenceCode !== undefined) updatePayload.conference_code = conferenceCode ? String(conferenceCode).trim() : null;
+    if (paperTitle !== undefined) updatePayload.paper_title = paperTitle ? String(paperTitle).trim() : null;
+    if (institution !== undefined) updatePayload.institution = institution ? String(institution).trim() : null;
+    if (yearInductedOrAttended !== undefined) updatePayload.year_inducted_or_attended = yearInductedOrAttended ? String(yearInductedOrAttended).trim() : null;
+    if (typeof correctionDetails === "string" && correctionDetails.trim()) updatePayload.correction_details = correctionDetails.trim();
+    if (evidenceUrl !== undefined) updatePayload.evidence_url = evidenceUrl ? String(evidenceUrl).trim() : null;
+
+    const { data: updated, error: updErr } = await supabase
+      .from("certificate_requests")
+      .update(updatePayload)
+      .eq("id", existing.id)
+      .select()
+      .single();
+
+    if (updErr) throw updErr;
+
+    res.json({
+      success: true,
+      message: "Your existing certificate support/correction request has been updated.",
+      request: toPublicRequestView(updated),
+    });
+  } catch (err: any) {
+    logger.error({ err }, "Error updating certificate request by edit token");
+    res.status(500).json({ error: err.message || "Failed to update request" });
+  }
+});
+
+// ── POST /requests/resend-edit-link — Send Private Edit Link by Email ─────────
+router.post("/requests/resend-edit-link", publicFormRateLimiter, async (req, res): Promise<void> => {
+  try {
+    const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+    if (!email || !email.includes("@")) {
+      res.status(400).json({ error: "Please enter a valid email address." });
+      return;
+    }
+
+    const { data: rows } = await supabase
+      .from("certificate_requests")
+      .select("*")
+      .eq("email", email)
+      .in("status", ["pending", "in_review"])
+      .order("created_at", { ascending: false })
+      .limit(1);
+
+    const existing = rows?.[0];
+    if (existing) {
+      let editToken = existing.edit_token;
+      if (!editToken) {
+        editToken = randomUUID();
+        await supabase
+          .from("certificate_requests")
+          .update({ edit_token: editToken })
+          .eq("id", existing.id);
+      }
+      const editUrl = `${getAppBaseUrl()}/support?edit=${editToken}`;
+      await sendSubmissionEditLinkEmail({
+        fullName: existing.full_name,
+        email: existing.email,
+        portalTitle: "Certificate Support & Corrections",
+        editUrl,
+        referenceLabel: existing.id,
+      }).catch((err) => logger.error({ err }, "Failed to email certificate request edit link"));
+    }
+
+    res.json({
+      success: true,
+      message:
+        "If an active support or correction request exists for that email address, your private edit link has been sent to your inbox.",
+    });
+  } catch (err: any) {
+    logger.error({ err }, "Error resending request edit link");
+    res.status(500).json({ error: err.message || "Failed to process edit link request" });
   }
 });
 

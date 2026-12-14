@@ -1,6 +1,26 @@
 import nodemailer from "nodemailer";
 import { logger } from "./logger";
 
+export function getAppBaseUrl(): string {
+  const configured =
+    process.env.APP_URL ||
+    (process.env.VERCEL_PROJECT_PRODUCTION_URL
+      ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+      : undefined) ||
+    (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : undefined) ||
+    "https://spspcertificate.vercel.app";
+  return configured.replace(/\/$/, "");
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 // Dynamic Transporter creation
 function getTransporter(): nodemailer.Transporter | null {
   const host = process.env.SMTP_HOST;
@@ -670,12 +690,13 @@ export interface MembershipApplicationConfirmationParams {
   membershipCategory: string;
   amountPaid: number;
   paymentReference?: string | null;
+  editUrl?: string | null;
 }
 
 export async function sendMembershipApplicationConfirmationEmail(
   params: MembershipApplicationConfirmationParams,
 ): Promise<boolean> {
-  const { applicationId, fullName, email, membershipCategory, amountPaid, paymentReference } = params;
+  const { applicationId, fullName, email, membershipCategory, amountPaid, paymentReference, editUrl } = params;
 
   if (!email || !email.includes("@")) {
     logger.warn({ email, fullName }, "Invalid email address for membership application confirmation");
@@ -700,9 +721,9 @@ Application Summary:
 ${paymentReference ? `• Payment Reference: ${paymentReference}\n` : ""}
 What Happens Next:
 1. Payment Verification: Our Secretariat finance desk will review and verify your uploaded payment slip.
-2. Pre-Induction Training Notification: Once verified, you will receive an official notification email with the date, schedule, and access details for the mandatory SPSP pre-induction training.
-3. Next Batch Induction: Upon completing your training, you will be inducted in the next SPSP National Induction batch and issued your official membership number and certificate.
-
+2. Approval & Date Selection: Once approved by the Secretariat Admin, you will receive an email inviting you to confirm your preferred training/induction date from the approved options.
+3. Pre-Induction Training & Induction: After confirming your date, attend training and complete your induction in the next SPSP National Induction batch.
+${editUrl ? `\nNeed to update your details or payment receipt? Use your private edit link below (please do not submit the form twice):\n${editUrl}\n` : ""}
 If you have any questions or need to provide additional documentation, please contact the National Secretariat at info@spsp.org.ng and quote Reference ID ${applicationId}.
 
 Warm regards,
@@ -757,14 +778,24 @@ https://spsp.org.ng
 
         <div style="background-color: #fffbeb; border: 1px solid #fde68a; border-radius: 8px; padding: 16px; margin: 20px 0;">
           <p style="font-size: 13px; font-weight: 700; color: #92400e; margin: 0 0 8px 0;">
-            What Happens Next: Training &amp; Next Batch Induction
+            What Happens Next: Approval &amp; Date Confirmation
           </p>
           <ol style="font-size: 13px; color: #78350f; margin: 0; padding-left: 18px; line-height: 1.6;">
             <li><strong>Payment Verification:</strong> The Secretariat reviews and confirms your uploaded transfer evidence.</li>
-            <li><strong>Training Notification:</strong> You will be notified via email with the schedule and details for your mandatory pre-induction training.</li>
+            <li><strong>Approval &amp; Date Options:</strong> Upon approval by the Admin, you will receive an email to confirm your preferred date among the Secretariat's approved date options.</li>
             <li><strong>Next Batch Induction:</strong> Following training completion, you will be scheduled for official induction in the next SPSP cohort.</li>
           </ol>
         </div>
+
+        ${editUrl ? `
+        <div style="background-color: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; padding: 14px 16px; margin: 18px 0;">
+          <p style="font-size: 13px; color: #334155; margin: 0 0 10px 0;">
+            <strong>Need to make a correction?</strong> Please do not fill out a second form. Use your private edit link below to update your application or replace your payment receipt:
+          </p>
+          <a href="${escapeHtml(editUrl)}" style="display: inline-block; background-color: #071e50; color: #ffffff; text-decoration: none; font-size: 13px; font-weight: 600; padding: 9px 16px; border-radius: 6px;">
+            Edit My Application
+          </a>
+        </div>` : ""}
 
         <p style="font-size: 13px; color: #475569;">
           For inquiries, please contact <a href="mailto:info@spsp.org.ng" style="color: #071e50;">info@spsp.org.ng</a> with your Application Reference ID.
@@ -945,6 +976,306 @@ https://spsp.org.ng
     return true;
   } catch (err) {
     logger.error({ err, email, trainingBatch }, "Error sending training & induction notification email");
+    return false;
+  }
+}
+
+export interface ApplicationApprovedDateOptionsParams {
+  applicationId: string;
+  fullName: string;
+  email: string;
+  membershipCategory: string;
+  dateOptions: string[];
+  confirmUrl: string;
+  customMessage?: string | null;
+}
+
+export async function sendApplicationApprovedDateOptionsEmail(
+  params: ApplicationApprovedDateOptionsParams,
+): Promise<boolean> {
+  const { applicationId, fullName, email, membershipCategory, dateOptions, confirmUrl, customMessage } = params;
+
+  if (!email || !email.includes("@")) {
+    logger.warn({ email, fullName }, "Invalid email address for application approval date options");
+    return false;
+  }
+
+  const subject = `APPROVED: Select Your SPSP Training / Induction Date — ${fullName}`;
+  const optionsBulletsText = dateOptions.map((opt, idx) => `  ${idx + 1}. ${opt}`).join("\n");
+  const optionsHtmlItems = dateOptions
+    .map(
+      (opt) =>
+        `<li style="margin: 6px 0; color: #071e50; font-weight: 600;">${escapeHtml(opt)}</li>`,
+    )
+    .join("");
+
+  const textBody = `
+Dear ${fullName},
+
+Congratulations! Your prospective SPSP membership application (${membershipCategory}, Ref: ${applicationId}) has been approved by the SPSP National Secretariat Admin.
+
+Please confirm your preferred date from the approved options decided by the Admin below:
+${optionsBulletsText}
+
+Confirm your chosen date here:
+${confirmUrl}
+${customMessage ? `\nAdmin Note:\n${customMessage}\n` : ""}
+Please select only one option using the link above (you can revisit the same link later to update your date choice if needed).
+
+For inquiries, please contact the National Secretariat at info@spsp.org.ng.
+
+Warm regards,
+
+John Tor Tsuwa, PhD, fspsp
+Secretary General
+Society for Peace Studies and Practice (SPSP)
+https://spsp.org.ng
+  `.trim();
+
+  const htmlBody = `
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #1e293b; max-width: 620px; margin: 0 auto; line-height: 1.6; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden; background-color: #ffffff;">
+      <div style="background: linear-gradient(135deg, #071e50 0%, #0d3b82 100%); padding: 28px 24px; text-align: center; color: white;">
+        <div style="font-size: 12px; font-weight: 700; letter-spacing: 2px; text-transform: uppercase; color: #f59e0b; margin-bottom: 6px;">
+          APPLICATION APPROVED • DATE CONFIRMATION REQUIRED
+        </div>
+        <div style="font-size: 20px; font-weight: 800;">Society for Peace Studies and Practice</div>
+        <div style="font-size: 12px; opacity: 0.85; margin-top: 4px;">National Secretariat • Membership &amp; Induction Division</div>
+      </div>
+
+      <div style="padding: 28px 24px;">
+        <p style="font-size: 15px; margin-top: 0;">Dear <strong>${escapeHtml(fullName)}</strong>,</p>
+        <p style="font-size: 14px; color: #334155;">
+          Congratulations! Your application for <strong>${escapeHtml(membershipCategory)}</strong> (<span style="font-family: monospace;">${escapeHtml(applicationId)}</span>) has been <strong>approved</strong> by the SPSP National Secretariat.
+        </p>
+
+        <div style="background-color: #eff6ff; border: 1px solid #93c5fd; border-radius: 8px; padding: 16px; margin: 20px 0;">
+          <p style="font-size: 13px; font-weight: 700; color: #071e50; margin: 0 0 8px 0;">
+            Approved Date Options (Select One):
+          </p>
+          <ol style="margin: 0; padding-left: 20px; font-size: 13px;">
+            ${optionsHtmlItems}
+          </ol>
+        </div>
+
+        ${customMessage ? `
+        <div style="background-color: #f8fafc; border-left: 4px solid #d97706; padding: 12px 16px; margin: 18px 0; font-size: 13px; color: #334155;">
+          <strong style="color: #92400e;">Admin Note:</strong><br/>
+          ${escapeHtml(customMessage)}
+        </div>` : ""}
+
+        <div style="text-align: center; margin: 26px 0;">
+          <a href="${escapeHtml(confirmUrl)}" style="display: inline-block; background-color: #047857; color: #ffffff; text-decoration: none; font-size: 14px; font-weight: 700; padding: 13px 26px; border-radius: 8px;">
+            Confirm My Preferred Date
+          </a>
+        </div>
+
+        <p style="font-size: 12px; color: #64748b; word-break: break-all;">
+          If the button does not open, copy and paste this private link into your browser:<br/>
+          <a href="${escapeHtml(confirmUrl)}" style="color: #1d4ed8;">${escapeHtml(confirmUrl)}</a>
+        </p>
+
+        <hr style="border: 0; border-top: 1px solid #f1f5f9; margin: 24px 0;" />
+        <p style="font-size: 15px; font-weight: 700; margin: 0; color: #071e50;">John Tor Tsuwa, PhD, fspsp</p>
+        <p style="font-size: 13px; margin: 2px 0 0 0; color: #64748b;">Secretary General • Society for Peace Studies and Practice (SPSP)</p>
+      </div>
+    </div>
+  `;
+
+  const smtpFrom = process.env.SMTP_FROM || `"Society for Peace Studies and Practice (SPSP)" <certificates@spsp.org.ng>`;
+  const transporter = getTransporter();
+
+  if (!transporter) {
+    logger.info("==================================== MOCK APPROVAL DATE OPTIONS EMAIL ====================================");
+    logger.info(`To: ${email}`);
+    logger.info(`Subject: ${subject}`);
+    logger.info(`Options: ${dateOptions.join(" | ")}`);
+    logger.info(`Confirm URL: ${confirmUrl}`);
+    logger.info("==========================================================================================================");
+    return true;
+  }
+
+  try {
+    const info = await transporter.sendMail({
+      from: smtpFrom,
+      to: email,
+      subject,
+      text: textBody,
+      html: htmlBody,
+      headers: {
+        "X-Priority": "1 (Highest)",
+        "X-MSMail-Priority": "High",
+        "Importance": "High",
+      },
+    });
+    logger.info({ messageId: info.messageId, email, applicationId }, "Application approval date-options email sent");
+    return true;
+  } catch (err) {
+    logger.error({ err, email, applicationId }, "Error sending application approval date-options email");
+    return false;
+  }
+}
+
+export interface DateSelectionConfirmedParams {
+  applicationId: string;
+  fullName: string;
+  email: string;
+  membershipCategory: string;
+  selectedDate: string;
+  editDateUrl: string;
+  isUpdated?: boolean;
+}
+
+export async function sendDateSelectionConfirmedEmail(
+  params: DateSelectionConfirmedParams,
+): Promise<boolean> {
+  const { applicationId, fullName, email, membershipCategory, selectedDate, editDateUrl, isUpdated } = params;
+
+  if (!email || !email.includes("@")) {
+    return false;
+  }
+
+  const actionWord = isUpdated ? "Updated" : "Confirmed";
+  const subject = `Date Choice ${actionWord}: ${selectedDate} — SPSP (${fullName})`;
+
+  const textBody = `
+Dear ${fullName},
+
+Your preferred SPSP training/induction date has been ${actionWord.toLowerCase()}.
+
+• Application Reference: ${applicationId}
+• Membership Category: ${membershipCategory}
+• Selected Date: ${selectedDate}
+
+Need to change your selected date later? Use your private link below (no need to fill any form twice):
+${editDateUrl}
+
+Warm regards,
+
+John Tor Tsuwa, PhD, fspsp
+Secretary General
+Society for Peace Studies and Practice (SPSP)
+  `.trim();
+
+  const htmlBody = `
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #1e293b; max-width: 600px; margin: 0 auto; line-height: 1.6; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden; background-color: #ffffff;">
+      <div style="background: linear-gradient(135deg, #071e50 0%, #0d3b82 100%); padding: 24px; text-align: center; color: white;">
+        <div style="font-size: 12px; font-weight: 700; letter-spacing: 2px; text-transform: uppercase; color: #f59e0b; margin-bottom: 6px;">
+          DATE SELECTION ${actionWord.toUpperCase()}
+        </div>
+        <div style="font-size: 18px; font-weight: 800;">Society for Peace Studies and Practice</div>
+      </div>
+      <div style="padding: 24px;">
+        <p style="font-size: 15px; margin-top: 0;">Dear <strong>${escapeHtml(fullName)}</strong>,</p>
+        <p style="font-size: 14px; color: #334155;">
+          We have recorded your ${isUpdated ? "updated " : ""}date selection for your <strong>${escapeHtml(membershipCategory)}</strong> application (<span style="font-family: monospace;">${escapeHtml(applicationId)}</span>):
+        </p>
+        <div style="background-color: #ecfdf5; border: 1px solid #6ee7b7; border-radius: 8px; padding: 14px 16px; margin: 18px 0; font-size: 15px; font-weight: 700; color: #065f46;">
+          Confirmed Date: ${escapeHtml(selectedDate)}
+        </div>
+        <p style="font-size: 13px; color: #475569;">
+          If your schedule changes and you need to pick another approved option, use your private edit link below instead of re-applying:
+        </p>
+        <p style="margin: 16px 0;">
+          <a href="${escapeHtml(editDateUrl)}" style="display: inline-block; background-color: #071e50; color: #ffffff; text-decoration: none; font-size: 13px; font-weight: 600; padding: 9px 16px; border-radius: 6px;">
+            Update Selected Date
+          </a>
+        </p>
+      </div>
+    </div>
+  `;
+
+  const smtpFrom = process.env.SMTP_FROM || `"Society for Peace Studies and Practice (SPSP)" <certificates@spsp.org.ng>`;
+  const transporter = getTransporter();
+
+  if (!transporter) {
+    logger.info("==================================== MOCK DATE CONFIRMATION RECEIPT ====================================");
+    logger.info(`To: ${email} | Subject: ${subject} | Date: ${selectedDate}`);
+    logger.info("==========================================================================================================");
+    return true;
+  }
+
+  try {
+    await transporter.sendMail({ from: smtpFrom, to: email, subject, text: textBody, html: htmlBody });
+    return true;
+  } catch (err) {
+    logger.error({ err, email, applicationId }, "Error sending date confirmation receipt email");
+    return false;
+  }
+}
+
+export interface SubmissionEditLinkParams {
+  fullName: string;
+  email: string;
+  portalTitle: string;
+  editUrl: string;
+  referenceLabel?: string | null;
+}
+
+export async function sendSubmissionEditLinkEmail(params: SubmissionEditLinkParams): Promise<boolean> {
+  const { fullName, email, portalTitle, editUrl, referenceLabel } = params;
+
+  if (!email || !email.includes("@")) {
+    return false;
+  }
+
+  const subject = `Your Private Edit Link — ${portalTitle} (SPSP)`;
+  const textBody = `
+Dear ${fullName},
+
+An existing submission is already on file for ${portalTitle}${referenceLabel ? ` (${referenceLabel})` : ""}.
+
+To avoid duplicate entries, SPSP allows editing your existing submission rather than filling the form twice. Use your private edit link below:
+${editUrl}
+
+If you did not request this link, you can safely ignore this message.
+
+Warm regards,
+Society for Peace Studies and Practice (SPSP) National Secretariat
+  `.trim();
+
+  const htmlBody = `
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #1e293b; max-width: 600px; margin: 0 auto; line-height: 1.6; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden; background-color: #ffffff;">
+      <div style="background: linear-gradient(135deg, #071e50 0%, #0d3b82 100%); padding: 22px 24px; text-align: center; color: white;">
+        <div style="font-size: 11px; font-weight: 700; letter-spacing: 2px; text-transform: uppercase; color: #f59e0b; margin-bottom: 4px;">
+          PRIVATE SUBMISSION EDIT LINK
+        </div>
+        <div style="font-size: 18px; font-weight: 800;">Society for Peace Studies and Practice</div>
+      </div>
+      <div style="padding: 24px;">
+        <p style="font-size: 15px; margin-top: 0;">Dear <strong>${escapeHtml(fullName)}</strong>,</p>
+        <p style="font-size: 14px; color: #334155;">
+          We already have an active submission on file for <strong>${escapeHtml(portalTitle)}</strong>${referenceLabel ? ` (<span style="font-family: monospace;">${escapeHtml(referenceLabel)}</span>)` : ""}.
+        </p>
+        <p style="font-size: 14px; color: #334155;">
+          Please click the button below to edit your existing submission rather than creating a second entry:
+        </p>
+        <p style="margin: 20px 0;">
+          <a href="${escapeHtml(editUrl)}" style="display: inline-block; background-color: #071e50; color: #ffffff; text-decoration: none; font-size: 14px; font-weight: 700; padding: 11px 20px; border-radius: 7px;">
+            Edit Existing Submission
+          </a>
+        </p>
+        <p style="font-size: 12px; color: #64748b; word-break: break-all;">
+          ${escapeHtml(editUrl)}
+        </p>
+      </div>
+    </div>
+  `;
+
+  const smtpFrom = process.env.SMTP_FROM || `"Society for Peace Studies and Practice (SPSP)" <certificates@spsp.org.ng>`;
+  const transporter = getTransporter();
+
+  if (!transporter) {
+    logger.info("==================================== MOCK EDIT LINK EMAIL ====================================");
+    logger.info(`To: ${email} | Portal: ${portalTitle} | Edit URL: ${editUrl}`);
+    logger.info("==============================================================================================");
+    return true;
+  }
+
+  try {
+    await transporter.sendMail({ from: smtpFrom, to: email, subject, text: textBody, html: htmlBody });
+    return true;
+  } catch (err) {
+    logger.error({ err, email, portalTitle }, "Error sending submission edit link email");
     return false;
   }
 }

@@ -51,12 +51,17 @@ import {
   Edit,
   Eye,
   Users,
+  Calendar,
+  Plus,
+  X,
 } from "lucide-react";
 
 type MembershipApplicationCategory = "Student Member" | "Associate Member" | "Full Member";
 type MembershipApplicationStatus =
   | "pending"
   | "payment_verified"
+  | "approved"
+  | "date_confirmed"
   | "training_scheduled"
   | "inducted"
   | "declined";
@@ -75,6 +80,10 @@ interface MembershipApplication {
   paymentDate: string | null;
   amountPaid: number | null;
   paymentEvidencePath: string;
+  availableDateOptions?: string[];
+  confirmedDate?: string | null;
+  dateConfirmedAt?: string | null;
+  approvedAt?: string | null;
   confirmationEmailSent: boolean;
   confirmationEmailSentAt: string | null;
   trainingNotified: boolean;
@@ -91,6 +100,8 @@ interface ApplicationStats {
   total: number;
   pending: number;
   paymentVerified: number;
+  approved: number;
+  dateConfirmed: number;
   trainingScheduled: number;
   inducted: number;
   declined: number;
@@ -121,6 +132,14 @@ const STATUS_META: Record<
     label: "Payment Verified",
     className: "bg-sky-50 text-sky-700 border-sky-200",
   },
+  approved: {
+    label: "Approved • Awaiting Date",
+    className: "bg-teal-50 text-teal-800 border-teal-200",
+  },
+  date_confirmed: {
+    label: "Date Confirmed",
+    className: "bg-emerald-50 text-emerald-800 border-emerald-200",
+  },
   training_scheduled: {
     label: "Training Scheduled",
     className: "bg-indigo-50 text-indigo-700 border-indigo-200",
@@ -146,6 +165,8 @@ export default function MembershipApplications() {
     total: 0,
     pending: 0,
     paymentVerified: 0,
+    approved: 0,
+    dateConfirmed: 0,
     trainingScheduled: 0,
     inducted: 0,
     declined: 0,
@@ -167,6 +188,13 @@ export default function MembershipApplications() {
   const [editBatch, setEditBatch] = useState("");
   const [editNotes, setEditNotes] = useState("");
   const [isSavingEdit, setIsSavingEdit] = useState(false);
+
+  // Approve & Send Date Options dialog
+  const [approveDialogOpen, setApproveDialogOpen] = useState(false);
+  const [approveTargetIds, setApproveTargetIds] = useState<string[]>([]);
+  const [dateOptionsDraft, setDateOptionsDraft] = useState<string[]>(["", ""]);
+  const [approveCustomMessage, setApproveCustomMessage] = useState("");
+  const [isApprovingAndInviting, setIsApprovingAndInviting] = useState(false);
 
   // Batch Training & Induction notification dialog
   const [notifyDialogOpen, setNotifyDialogOpen] = useState(false);
@@ -371,6 +399,68 @@ export default function MembershipApplications() {
     }
   };
 
+  const openApproveDatesDialog = (ids: string[]) => {
+    setApproveTargetIds(ids);
+    if (ids.length === 1) {
+      const target = applications.find((a) => a.id === ids[0]);
+      if (target?.availableDateOptions && target.availableDateOptions.length > 0) {
+        setDateOptionsDraft(target.availableDateOptions);
+      } else {
+        setDateOptionsDraft(["", ""]);
+      }
+    } else {
+      setDateOptionsDraft(["", ""]);
+    }
+    setApproveCustomMessage("");
+    setApproveDialogOpen(true);
+  };
+
+  const handleApproveAndInviteDates = async () => {
+    if (approveTargetIds.length === 0) return;
+    const cleanedOptions = Array.from(new Set(dateOptionsDraft.map((d) => d.trim()).filter(Boolean)));
+    if (cleanedOptions.length === 0) {
+      toast({
+        title: "Add at least one date option",
+        description: "Enter one or more date options decided by the Admin for applicants to confirm.",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    setIsApprovingAndInviting(true);
+    try {
+      const res = await authFetch("/api/membership-applications/approve-and-invite-dates", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ids: approveTargetIds,
+          dateOptions: cleanedOptions,
+          customMessage: approveCustomMessage.trim() || null,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || "Failed to approve and dispatch date options");
+      }
+
+      toast({
+        title: "Approved & Date Options Emailed",
+        description: data.message || `Sent date confirmation emails to ${data.sentCount} of ${data.total} applicant(s).`,
+      });
+      setApproveDialogOpen(false);
+      setSelectedIds([]);
+      fetchApplications();
+    } catch (err: any) {
+      toast({
+        title: "Approval dispatch failed",
+        description: err.message || "Please verify email configuration and try again.",
+        variant: "destructive",
+      });
+    } finally {
+      setIsApprovingAndInviting(false);
+    }
+  };
+
   const openNotifyDialog = (ids: string[]) => {
     setNotifyTargetIds(ids);
     setNotifyDialogOpen(true);
@@ -503,15 +593,24 @@ export default function MembershipApplications() {
               Verify First Bank payment evidence, schedule pre-induction training batches, and promote candidates to induction.
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {selectedIds.length > 0 && (
-              <Button
-                onClick={() => openNotifyDialog(selectedIds)}
-                className="bg-emerald-700 hover:bg-emerald-800 text-white"
-              >
-                <Send className="mr-2 h-4 w-4" />
-                Notify Training ({selectedIds.length})
-              </Button>
+              <>
+                <Button
+                  onClick={() => openApproveDatesDialog(selectedIds)}
+                  className="bg-[#071e50] hover:bg-[#0b2b6f] text-white"
+                >
+                  <Calendar className="mr-2 h-4 w-4" />
+                  Approve &amp; Send Dates ({selectedIds.length})
+                </Button>
+                <Button
+                  onClick={() => openNotifyDialog(selectedIds)}
+                  className="bg-emerald-700 hover:bg-emerald-800 text-white"
+                >
+                  <Send className="mr-2 h-4 w-4" />
+                  Notify Training ({selectedIds.length})
+                </Button>
+              </>
             )}
             <Button variant="outline" onClick={fetchApplications} disabled={isLoading}>
               <RefreshCw className={`mr-2 h-4 w-4 ${isLoading ? "animate-spin" : ""}`} />
@@ -546,7 +645,7 @@ export default function MembershipApplications() {
         </div>
 
         {/* Stats Cards */}
-        <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
+        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
           <div className="bg-white p-4 rounded-xl border border-border shadow-sm">
             <div className="text-xs font-bold text-muted-foreground uppercase tracking-wider">Total Applied</div>
             <div className="text-2xl font-bold text-foreground mt-1 flex items-center justify-between">
@@ -569,13 +668,20 @@ export default function MembershipApplications() {
             </div>
           </div>
           <div className="bg-white p-4 rounded-xl border border-border shadow-sm">
+            <div className="text-xs font-bold text-teal-700 uppercase tracking-wider">Date Confirmed</div>
+            <div className="text-2xl font-bold text-foreground mt-1 flex items-center justify-between">
+              <span>{stats.dateConfirmed}</span>
+              <Calendar className="h-5 w-5 text-teal-600/50" />
+            </div>
+          </div>
+          <div className="bg-white p-4 rounded-xl border border-border shadow-sm">
             <div className="text-xs font-bold text-indigo-600 uppercase tracking-wider">Training Scheduled</div>
             <div className="text-2xl font-bold text-foreground mt-1 flex items-center justify-between">
               <span>{stats.trainingScheduled}</span>
               <Mail className="h-5 w-5 text-indigo-500/50" />
             </div>
           </div>
-          <div className="bg-white p-4 rounded-xl border border-border shadow-sm col-span-2 lg:col-span-1">
+          <div className="bg-white p-4 rounded-xl border border-border shadow-sm">
             <div className="text-xs font-bold text-emerald-600 uppercase tracking-wider">Promoted / Inducted</div>
             <div className="text-2xl font-bold text-foreground mt-1 flex items-center justify-between">
               <span>{stats.inducted}</span>
@@ -606,6 +712,8 @@ export default function MembershipApplications() {
                 <SelectItem value="all">All Statuses</SelectItem>
                 <SelectItem value="pending">Pending Review</SelectItem>
                 <SelectItem value="payment_verified">Payment Verified</SelectItem>
+                <SelectItem value="approved">Approved • Awaiting Date</SelectItem>
+                <SelectItem value="date_confirmed">Date Confirmed</SelectItem>
                 <SelectItem value="training_scheduled">Training Scheduled</SelectItem>
                 <SelectItem value="inducted">Inducted / Promoted</SelectItem>
                 <SelectItem value="declined">Declined</SelectItem>
@@ -758,6 +866,17 @@ export default function MembershipApplications() {
                           <Badge variant="outline" className={statusInfo.className}>
                             {statusInfo.label}
                           </Badge>
+                          {app.confirmedDate && (
+                            <div className="text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded px-2 py-0.5 inline-flex items-center gap-1">
+                              <Calendar className="h-3 w-3 shrink-0" />
+                              {app.confirmedDate}
+                            </div>
+                          )}
+                          {!app.confirmedDate && app.availableDateOptions && app.availableDateOptions.length > 0 && (
+                            <div className="text-[11px] text-teal-800">
+                              Options sent ({app.availableDateOptions.length}): awaiting reply
+                            </div>
+                          )}
                           {app.trainingBatch && (
                             <div className="text-xs font-medium text-indigo-700">
                               Batch: {app.trainingBatch}
@@ -784,6 +903,21 @@ export default function MembershipApplications() {
                               >
                                 <CheckCircle2 className="mr-1 h-3.5 w-3.5" />
                                 Verify
+                              </Button>
+                            )}
+
+                            {app.status !== "declined" && app.status !== "inducted" && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => openApproveDatesDialog([app.id])}
+                                className="h-8 text-xs text-teal-800 border-teal-200 hover:bg-teal-50"
+                                title="Approve application and send selectable training/induction date options"
+                              >
+                                <Calendar className="mr-1 h-3.5 w-3.5" />
+                                {app.availableDateOptions && app.availableDateOptions.length > 0
+                                  ? "Update Dates"
+                                  : "Approve & Dates"}
                               </Button>
                             )}
 
@@ -935,6 +1069,8 @@ export default function MembershipApplications() {
                 <SelectContent>
                   <SelectItem value="pending">Pending Review</SelectItem>
                   <SelectItem value="payment_verified">Payment Verified</SelectItem>
+                  <SelectItem value="approved">Approved • Awaiting Date</SelectItem>
+                  <SelectItem value="date_confirmed">Date Confirmed</SelectItem>
                   <SelectItem value="training_scheduled">Training Scheduled</SelectItem>
                   <SelectItem value="inducted">Inducted / Promoted</SelectItem>
                   <SelectItem value="declined">Declined</SelectItem>
@@ -970,6 +1106,98 @@ export default function MembershipApplications() {
             </Button>
             <Button onClick={handleSaveEdit} disabled={isSavingEdit}>
               {isSavingEdit ? "Saving..." : "Save Changes"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Approve & Send Selectable Date Options Dialog */}
+      <Dialog open={approveDialogOpen} onOpenChange={setApproveDialogOpen}>
+        <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Approve &amp; Send Training / Induction Date Options</DialogTitle>
+            <DialogDescription>
+              Approve {approveTargetIds.length} selected applicant(s) and email them a private confirmation link to pick one of the Admin-approved dates below.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4 py-2">
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <Label className="text-sm font-semibold">Selectable Date Options *</Label>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setDateOptionsDraft((prev) => [...prev, ""])}
+                  className="h-8 text-xs"
+                >
+                  <Plus className="mr-1 h-3.5 w-3.5" />
+                  Add Date Option
+                </Button>
+              </div>
+              <div className="space-y-2">
+                {dateOptionsDraft.map((opt, idx) => (
+                  <div key={idx} className="flex items-center gap-2">
+                    <Input
+                      placeholder={`Option ${idx + 1} (e.g. Sat, June 20, 2026 — 10:00 AM Virtual)`}
+                      value={opt}
+                      onChange={(e) => {
+                        const next = [...dateOptionsDraft];
+                        next[idx] = e.target.value;
+                        setDateOptionsDraft(next);
+                      }}
+                    />
+                    {dateOptionsDraft.length > 1 && (
+                      <Button
+                        type="button"
+                        size="icon"
+                        variant="ghost"
+                        onClick={() =>
+                          setDateOptionsDraft((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        className="shrink-0 text-slate-400 hover:text-red-600"
+                        title="Remove option"
+                      >
+                        <X className="h-4 w-4" />
+                      </Button>
+                    )}
+                  </div>
+                ))}
+              </div>
+              <p className="text-[11px] text-muted-foreground">
+                Each applicant receives these exact options by email and confirms only one option on their standalone confirmation page.
+              </p>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="approve-custom-message">Optional Admin Note in Approval Email</Label>
+              <Textarea
+                id="approve-custom-message"
+                rows={3}
+                placeholder="e.g. Congratulations! Please confirm your preferred batch date within 48 hours."
+                value={approveCustomMessage}
+                onChange={(e) => setApproveCustomMessage(e.target.value)}
+              />
+            </div>
+          </div>
+
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => setApproveDialogOpen(false)}
+              disabled={isApprovingAndInviting}
+            >
+              Cancel
+            </Button>
+            <Button
+              onClick={handleApproveAndInviteDates}
+              disabled={isApprovingAndInviting}
+              className="bg-[#071e50] hover:bg-[#0b2b6f] text-white"
+            >
+              {isApprovingAndInviting
+                ? "Approving & Sending..."
+                : `Approve & Email ${approveTargetIds.length} Applicant(s)`}
             </Button>
           </DialogFooter>
         </DialogContent>

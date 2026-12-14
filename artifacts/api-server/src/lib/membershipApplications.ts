@@ -20,7 +20,9 @@ export const MEMBERSHIP_APPLICATION_FEES: Record<MembershipApplicationCategory, 
 
 export const MEMBERSHIP_APPLICATION_STATUSES = [
   "pending",
+  "approved",
   "payment_verified",
+  "date_confirmed",
   "training_scheduled",
   "inducted",
   "declined",
@@ -28,8 +30,16 @@ export const MEMBERSHIP_APPLICATION_STATUSES = [
 
 export type MembershipApplicationStatus = (typeof MEMBERSHIP_APPLICATION_STATUSES)[number];
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export interface MembershipApplication {
   id: string;
+  editToken: string;
+  dateConfirmationToken: string | null;
+  availableDateOptions: string[];
+  confirmedDate: string | null;
+  dateConfirmedAt: string | null;
+  approvedAt: string | null;
   fullName: string;
   email: string;
   phone: string;
@@ -75,6 +85,35 @@ export const UpdateMembershipApplicationSchema = z.object({
   status: z.enum(MEMBERSHIP_APPLICATION_STATUSES).optional(),
   adminNotes: z.string().trim().max(2000).optional().nullable(),
   trainingBatch: z.string().trim().max(160).optional().nullable(),
+  availableDateOptions: z.array(z.string().trim().min(2).max(200)).optional(),
+  confirmedDate: z.string().trim().max(200).optional().nullable(),
+});
+
+export const EditMembershipApplicationByTokenSchema = z.object({
+  fullName: z.string().trim().min(2, "Full name is required").optional(),
+  phone: z.string().trim().min(6, "Phone / WhatsApp number is required").optional(),
+  membershipCategory: z.enum(MEMBERSHIP_APPLICATION_CATEGORIES).optional(),
+  organization: z.string().trim().max(200).optional().nullable(),
+  qualificationSummary: z.string().trim().max(2000).optional().nullable(),
+  city: z.string().trim().max(100).optional().nullable(),
+  state: z.string().trim().max(100).optional().nullable(),
+  paymentReference: z.string().trim().max(120).optional().nullable(),
+  paymentDate: z.string().trim().max(40).optional().nullable(),
+  amountPaid: z.coerce.number().int().positive().max(10000000).optional().nullable(),
+  paymentEvidenceDataUrl: z.string().min(20).optional(),
+});
+
+export const ApproveAndInviteDatesSchema = z.object({
+  ids: z.array(z.string().uuid()).min(1, "Select at least one applicant"),
+  dateOptions: z
+    .array(z.string().trim().min(2, "Date option cannot be empty").max(200))
+    .min(1, "Provide at least one date option for the applicant(s) to confirm"),
+  adminNotes: z.string().trim().max(2000).optional().nullable(),
+  customMessage: z.string().trim().max(2000).optional().nullable(),
+});
+
+export const ConfirmDateSelectionSchema = z.object({
+  selectedDate: z.string().trim().min(2, "Please select a valid date option").max(200),
 });
 
 export const NotifyTrainingSchema = z.object({
@@ -178,8 +217,15 @@ export async function uploadPaymentEvidence(
 }
 
 export function rowToMembershipApplication(row: any): MembershipApplication {
+  const rawOptions = Array.isArray(row.available_date_options) ? row.available_date_options : [];
   return {
     id: row.id,
+    editToken: row.edit_token ?? "",
+    dateConfirmationToken: row.date_confirmation_token ?? null,
+    availableDateOptions: rawOptions.filter((opt: any) => typeof opt === "string" && opt.trim().length > 0),
+    confirmedDate: row.confirmed_date ?? null,
+    dateConfirmedAt: row.date_confirmed_at ?? null,
+    approvedAt: row.approved_at ?? null,
     fullName: row.full_name,
     email: row.email,
     phone: row.phone,
@@ -205,6 +251,53 @@ export function rowToMembershipApplication(row: any): MembershipApplication {
   };
 }
 
+export async function findActiveMembershipApplicationByEmail(
+  email: string,
+): Promise<MembershipApplication | null> {
+  const cleanEmail = email.trim().toLowerCase();
+  if (!cleanEmail) return null;
+
+  const { data, error } = await supabase
+    .from("membership_applications")
+    .select("*")
+    .ilike("email", cleanEmail)
+    .neq("status", "declined")
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (error || !data) return null;
+  return rowToMembershipApplication(data);
+}
+
+export async function getMembershipApplicationByEditToken(
+  token: string,
+): Promise<MembershipApplication | null> {
+  if (!UUID_REGEX.test(token)) return null;
+  const { data, error } = await supabase
+    .from("membership_applications")
+    .select("*")
+    .eq("edit_token", token)
+    .maybeSingle();
+
+  if (error || !data) return null;
+  return rowToMembershipApplication(data);
+}
+
+export async function getMembershipApplicationByDateToken(
+  token: string,
+): Promise<MembershipApplication | null> {
+  if (!UUID_REGEX.test(token)) return null;
+  const { data, error } = await supabase
+    .from("membership_applications")
+    .select("*")
+    .eq("date_confirmation_token", token)
+    .maybeSingle();
+
+  if (error || !data) return null;
+  return rowToMembershipApplication(data);
+}
+
 export async function createMembershipApplication(input: {
   fullName: string;
   email: string;
@@ -225,6 +318,7 @@ export async function createMembershipApplication(input: {
   const { data, error } = await supabase
     .from("membership_applications")
     .insert({
+      edit_token: randomUUID(),
       full_name: input.fullName.trim(),
       email: input.email.trim().toLowerCase(),
       phone: input.phone.trim(),
@@ -237,6 +331,7 @@ export async function createMembershipApplication(input: {
       payment_date: input.paymentDate?.trim() || null,
       amount_paid: input.amountPaid ?? canonicalFee,
       payment_evidence_path: input.paymentEvidencePath,
+      available_date_options: [],
       confirmation_email_sent: false,
       training_notified: false,
       status: "pending",
@@ -279,6 +374,17 @@ export async function getMembershipApplicationById(id: string): Promise<Membersh
 export async function updateMembershipApplication(
   id: string,
   updates: Partial<{
+    fullName: string;
+    phone: string;
+    membershipCategory: MembershipApplicationCategory;
+    organization: string | null;
+    qualificationSummary: string | null;
+    city: string | null;
+    state: string | null;
+    paymentReference: string | null;
+    paymentDate: string | null;
+    amountPaid: number | null;
+    paymentEvidencePath: string;
     status: MembershipApplicationStatus;
     adminNotes: string | null;
     trainingBatch: string | null;
@@ -287,11 +393,28 @@ export async function updateMembershipApplication(
     trainingNotified: boolean;
     trainingNotifiedAt: string | null;
     inducteeSubmissionId: string | null;
+    editToken: string;
+    dateConfirmationToken: string | null;
+    availableDateOptions: string[];
+    confirmedDate: string | null;
+    dateConfirmedAt: string | null;
+    approvedAt: string | null;
   }>,
 ): Promise<MembershipApplication | null> {
   const row: Record<string, any> = {
     updated_at: new Date().toISOString(),
   };
+  if (updates.fullName !== undefined) row.full_name = updates.fullName;
+  if (updates.phone !== undefined) row.phone = updates.phone;
+  if (updates.membershipCategory !== undefined) row.membership_category = updates.membershipCategory;
+  if (updates.organization !== undefined) row.organization = updates.organization;
+  if (updates.qualificationSummary !== undefined) row.qualification_summary = updates.qualificationSummary;
+  if (updates.city !== undefined) row.city = updates.city;
+  if (updates.state !== undefined) row.state = updates.state;
+  if (updates.paymentReference !== undefined) row.payment_reference = updates.paymentReference;
+  if (updates.paymentDate !== undefined) row.payment_date = updates.paymentDate;
+  if (updates.amountPaid !== undefined) row.amount_paid = updates.amountPaid;
+  if (updates.paymentEvidencePath !== undefined) row.payment_evidence_path = updates.paymentEvidencePath;
   if (updates.status !== undefined) row.status = updates.status;
   if (updates.adminNotes !== undefined) row.admin_notes = updates.adminNotes;
   if (updates.trainingBatch !== undefined) row.training_batch = updates.trainingBatch;
@@ -300,6 +423,12 @@ export async function updateMembershipApplication(
   if (updates.trainingNotified !== undefined) row.training_notified = updates.trainingNotified;
   if (updates.trainingNotifiedAt !== undefined) row.training_notified_at = updates.trainingNotifiedAt;
   if (updates.inducteeSubmissionId !== undefined) row.inductee_submission_id = updates.inducteeSubmissionId;
+  if (updates.editToken !== undefined) row.edit_token = updates.editToken;
+  if (updates.dateConfirmationToken !== undefined) row.date_confirmation_token = updates.dateConfirmationToken;
+  if (updates.availableDateOptions !== undefined) row.available_date_options = updates.availableDateOptions;
+  if (updates.confirmedDate !== undefined) row.confirmed_date = updates.confirmedDate;
+  if (updates.dateConfirmedAt !== undefined) row.date_confirmed_at = updates.dateConfirmedAt;
+  if (updates.approvedAt !== undefined) row.approved_at = updates.approvedAt;
 
   const { data, error } = await supabase
     .from("membership_applications")

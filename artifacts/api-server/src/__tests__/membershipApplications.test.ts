@@ -2,8 +2,12 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   CreateMembershipApplicationSchema,
+  EditMembershipApplicationByTokenSchema,
+  ApproveAndInviteDatesSchema,
+  ConfirmDateSelectionSchema,
   MEMBERSHIP_APPLICATION_CATEGORIES,
   MEMBERSHIP_APPLICATION_FEES,
+  MEMBERSHIP_APPLICATION_STATUSES,
   parseAndValidatePaymentEvidence,
 } from "../lib/membershipApplications";
 
@@ -84,5 +88,40 @@ describe("membershipApplications schema, fees & payment evidence validation", ()
       () => parseAndValidatePaymentEvidence(makeDataUrl("image/png", [0x3c, 0x73, 0x63, 0x72, 0x69, 0x70, 0x74])),
       /do not match/i,
     );
+  });
+
+  it("supports edit-only schema, approved date-option statuses, and admin approval/date confirmation validation", () => {
+    assert.ok(MEMBERSHIP_APPLICATION_STATUSES.includes("approved"));
+    assert.ok(MEMBERSHIP_APPLICATION_STATUSES.includes("date_confirmed"));
+
+    // Edit-mode allows partial updates without re-uploading payment evidence
+    const validEdit = EditMembershipApplicationByTokenSchema.safeParse({
+      fullName: "Adaeze Okafor Updated",
+      phone: "08031234568",
+      membershipCategory: "Full Member",
+    });
+    assert.equal(validEdit.success, true);
+
+    // Admin approval with selectable date options requires UUIDs + non-empty date options
+    const sampleId = "550e8400-e29b-41d4-a716-446655440000";
+    const validApproval = ApproveAndInviteDatesSchema.safeParse({
+      ids: [sampleId],
+      dateOptions: ["Saturday, June 20, 2026 — 10:00 AM", "Saturday, July 4, 2026 — 10:00 AM"],
+      customMessage: "Confirm your preferred cohort date.",
+    });
+    assert.equal(validApproval.success, true);
+
+    const missingOptions = ApproveAndInviteDatesSchema.safeParse({
+      ids: [sampleId],
+      dateOptions: [],
+    });
+    assert.equal(missingOptions.success, false);
+
+    // Date confirmation requires a valid chosen date string
+    assert.equal(
+      ConfirmDateSelectionSchema.safeParse({ selectedDate: "Saturday, June 20, 2026 — 10:00 AM" }).success,
+      true,
+    );
+    assert.equal(ConfirmDateSelectionSchema.safeParse({ selectedDate: "" }).success, false);
   });
 });

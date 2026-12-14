@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { Link } from "wouter";
 import {
   FileText,
@@ -16,6 +16,7 @@ import {
   Sparkles,
   Building2,
   Paperclip,
+  Edit3,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -25,11 +26,16 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useToast } from "@/hooks/use-toast";
 import { SlidingTopBanner } from "@/components/SlidingTopBanner";
 import { PublicHeader } from "@/components/PublicHeader";
+import { useAuth } from "@/components/SupabaseAuthProvider";
+import { EditModeBanner, DuplicateConflictBanner } from "@/components/DuplicateSubmissionNotice";
+import { getInitialEditToken, persistEditToken, syncEditTokenToUrl } from "@/lib/editTokenStorage";
 
 const basePath = import.meta.env.BASE_URL.replace(/\/$/, "");
+const REQUEST_EDIT_TOKEN_KEY = "spsp_support_edit_token";
 
 export default function CertificateSupport() {
   const { toast } = useToast();
+  const { isAdmin } = useAuth();
 
   const [certType, setCertType] = useState<"membership" | "conference">("membership");
   const [requestType, setRequestType] = useState<string>("recertification");
@@ -47,6 +53,74 @@ export default function CertificateSupport() {
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submittedRequest, setSubmittedRequest] = useState<any | null>(null);
+  const [editToken, setEditToken] = useState<string | null>(null);
+  const [loadingExisting, setLoadingExisting] = useState(false);
+  const [existingStatus, setExistingStatus] = useState<string | null>(null);
+  const [duplicateConflict, setDuplicateConflict] = useState<{
+    message: string;
+    canResendEditLink?: boolean;
+  } | null>(null);
+  const [resendingLink, setResendingLink] = useState(false);
+  const [resendSent, setResendSent] = useState(false);
+
+  const isEditMode = Boolean(editToken);
+
+  useEffect(() => {
+    const token = getInitialEditToken(REQUEST_EDIT_TOKEN_KEY);
+    if (!token) return;
+    setLoadingExisting(true);
+    (async () => {
+      try {
+        const res = await fetch(`/api/requests/submission/${encodeURIComponent(token)}`);
+        if (!res.ok) return;
+        const data = await res.json();
+        const r = data.request;
+        if (!r || r.status === "resolved" || r.status === "rejected") return;
+        setEditToken(token);
+        setExistingStatus(r.status || null);
+        setCertType((r.certificateType as "membership" | "conference") || "membership");
+        setRequestType(r.requestType || "recertification");
+        setFullName(r.fullName || "");
+        setEmail(r.email || "");
+        setPhone(r.phone || "");
+        setMembershipNumber(r.membershipNumber || "");
+        setMembershipCategory(r.membershipCategory || "Full Member");
+        setConferenceCode(r.conferenceCode || "");
+        setPaperTitle(r.paperTitle || "");
+        setInstitution(r.institution || "");
+        setYearAttended(r.yearInductedOrAttended || "");
+        setCorrectionDetails(r.correctionDetails || "");
+        setEvidenceUrl(r.evidenceUrl || "");
+      } catch {
+        // Ignore unavailable token
+      } finally {
+        setLoadingExisting(false);
+      }
+    })();
+  }, []);
+
+  const handleResendEditLink = async () => {
+    if (!email.trim()) return;
+    setResendingLink(true);
+    try {
+      const res = await fetch("/api/requests/resend-edit-link", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: email.trim().toLowerCase() }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setResendSent(true);
+        toast({ title: "Edit Link Sent", description: data.message });
+      } else {
+        toast({ title: data.error || "Failed to send edit link", variant: "destructive" });
+      }
+    } catch {
+      toast({ title: "Network error sending edit link", variant: "destructive" });
+    } finally {
+      setResendingLink(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -68,9 +142,13 @@ export default function CertificateSupport() {
     }
 
     setIsSubmitting(true);
+    setDuplicateConflict(null);
     try {
-      const res = await fetch("/api/requests", {
-        method: "POST",
+      const endpoint = isEditMode
+        ? `/api/requests/submission/${encodeURIComponent(editToken!)}`
+        : "/api/requests";
+      const res = await fetch(endpoint, {
+        method: isEditMode ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           certificateType: certType,
@@ -91,13 +169,31 @@ export default function CertificateSupport() {
 
       const data = await res.json();
       if (!res.ok) {
+        if (res.status === 409) {
+          setDuplicateConflict({
+            message:
+              data.error ||
+              "An active request of this type already exists for your email. Only editing is allowed.",
+            canResendEditLink: Boolean(data.canResendEditLink),
+          });
+          setResendSent(false);
+        }
         throw new Error(data.error || "Failed to submit request");
+      }
+
+      const returnedToken = data.editToken || data.request?.editToken || editToken;
+      if (returnedToken) {
+        persistEditToken(REQUEST_EDIT_TOKEN_KEY, returnedToken);
+        syncEditTokenToUrl(returnedToken);
+        setEditToken(returnedToken);
       }
 
       setSubmittedRequest(data.request || { id: data.requestId });
       toast({
-        title: "Request Submitted Successfully",
-        description: "Your submission has been received by the SPSP Secretariat.",
+        title: isEditMode ? "Request Updated Successfully" : "Request Submitted Successfully",
+        description: isEditMode
+          ? "Your existing Secretariat request changes have been saved."
+          : "Your submission has been received by the SPSP Secretariat.",
       });
     } catch (err: any) {
       toast({
@@ -110,10 +206,8 @@ export default function CertificateSupport() {
     }
   };
 
-  const handleReset = () => {
+  const handleEditExisting = () => {
     setSubmittedRequest(null);
-    setCorrectionDetails("");
-    setEvidenceUrl("");
   };
 
   return (
@@ -121,9 +215,10 @@ export default function CertificateSupport() {
       <SlidingTopBanner />
       <PublicHeader
         variant="dark"
+        mode="standalone"
         subtitle="Support & Corrections Portal"
-        backHref="/"
-        backLabel="Back to Home"
+        backHref={isAdmin ? "/" : undefined}
+        backLabel={isAdmin ? "Back to Home" : undefined}
         maxWidthClass="max-w-4xl"
       />
 
@@ -195,17 +290,20 @@ export default function CertificateSupport() {
 
             <div className="flex flex-col sm:flex-row gap-3 justify-center pt-2">
               <Button
-                onClick={handleReset}
+                onClick={handleEditExisting}
                 variant="outline"
                 className="w-full sm:w-auto min-h-[44px] border-white/20 text-white hover:bg-white/10"
               >
-                Submit Another Request
+                <Edit3 className="h-4 w-4 mr-2" />
+                Edit Submitted Request
               </Button>
-              <Link href="/" className="w-full sm:w-auto">
-                <Button className="w-full sm:w-auto min-h-[44px] bg-amber-500 hover:bg-amber-600 text-slate-950 font-semibold">
-                  Return to Home
-                </Button>
-              </Link>
+              {isAdmin && (
+                <Link href="/" className="w-full sm:w-auto">
+                  <Button className="w-full sm:w-auto min-h-[44px] bg-amber-500 hover:bg-amber-600 text-slate-950 font-semibold">
+                    Return to Home
+                  </Button>
+                </Link>
+              )}
             </div>
           </div>
         ) : (
@@ -311,10 +409,15 @@ export default function CertificateSupport() {
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
                       required
-                      className="pl-9 bg-black/30 border-white/15 text-white placeholder:text-white/30"
+                      disabled={isEditMode}
+                      className="pl-9 bg-black/30 border-white/15 text-white placeholder:text-white/30 disabled:opacity-60"
                     />
                   </div>
-                  <p className="text-[11px] text-white/40">Certificate notification will be sent here.</p>
+                  <p className="text-[11px] text-white/40">
+                    {isEditMode
+                      ? "Email is locked in Edit Mode to preserve your single request."
+                      : "Certificate notification will be sent here."}
+                  </p>
                 </div>
               </div>
 
@@ -482,19 +585,46 @@ export default function CertificateSupport() {
                 </p>
               </div>
 
+              {loadingExisting && (
+                <div className="mb-4 flex items-center gap-2 text-xs text-white/70 bg-white/5 border border-white/10 rounded-lg px-3 py-2">
+                  <Loader2 className="h-4 w-4 animate-spin text-amber-400" />
+                  Loading your existing request...
+                </div>
+              )}
+              {isEditMode && (
+                <div className="mb-4">
+                  <EditModeBanner tone="dark" />
+                </div>
+              )}
+              {duplicateConflict && (
+                <div className="mb-4">
+                  <DuplicateConflictBanner
+                    tone="dark"
+                    message={duplicateConflict.message}
+                    email={email}
+                    canResendEditLink={duplicateConflict.canResendEditLink}
+                    onResendEditLink={handleResendEditLink}
+                    resending={resendingLink}
+                    resendSent={resendSent}
+                  />
+                </div>
+              )}
+
               {/* Submit Button */}
               <Button
                 type="submit"
-                disabled={isSubmitting}
+                disabled={isSubmitting || existingStatus === "resolved" || existingStatus === "rejected"}
                 className="w-full h-12 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-slate-950 font-bold shadow-xl shadow-amber-500/20 text-base"
               >
                 {isSubmitting ? (
                   <>
-                    <Loader2 className="h-5 w-5 animate-spin mr-2" /> Submitting Request...
+                    <Loader2 className="h-5 w-5 animate-spin mr-2" />{" "}
+                    {isEditMode ? "Saving Request Changes..." : "Submitting Request..."}
                   </>
                 ) : (
                   <>
-                    <Send className="h-5 w-5 mr-2" /> Submit Request to Secretariat
+                    <Send className="h-5 w-5 mr-2" />{" "}
+                    {isEditMode ? "Save Updated Request" : "Submit Request to Secretariat"}
                   </>
                 )}
               </Button>

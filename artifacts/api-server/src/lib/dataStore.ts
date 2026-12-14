@@ -1,9 +1,13 @@
 import { supabase } from "./supabase";
 import { logger } from "./logger";
 import { fetchAllRows } from "./supabaseQuery";
+import { randomUUID } from "crypto";
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export interface InducteeSubmission {
   id: string;
+  editToken?: string | null;
   fullName: string;
   email: string;
   phone?: string | null;
@@ -42,6 +46,7 @@ export interface HardcopyOrder {
   courierName?: string | null;
   trackingNumber?: string | null;
   fulfilledAt?: string | null;
+  editToken?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -49,6 +54,7 @@ export interface HardcopyOrder {
 export function rowToInductee(row: any): InducteeSubmission {
   return {
     id: row.id,
+    editToken: row.edit_token ?? null,
     fullName: row.full_name,
     email: row.email,
     phone: row.phone ?? null,
@@ -87,6 +93,7 @@ export function inducteeToRow(item: Partial<InducteeSubmission>): any {
   if (item.city !== undefined) row.city = item.city;
   if (item.state !== undefined) row.state = item.state;
   if (item.deliveryNotes !== undefined) row.delivery_notes = item.deliveryNotes;
+  if (item.editToken !== undefined) row.edit_token = item.editToken;
   if (item.submittedAt !== undefined) row.submitted_at = item.submittedAt;
   if (item.updatedAt !== undefined) row.updated_at = item.updatedAt;
   return row;
@@ -129,6 +136,7 @@ export function rowToOrder(row: any): HardcopyOrder {
     courierName: row.courier_name ?? null,
     trackingNumber: row.tracking_number ?? null,
     fulfilledAt: row.fulfilled_at ?? null,
+    editToken: row.edit_token ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -163,6 +171,7 @@ export function orderToRow(item: Partial<HardcopyOrder>): any {
   if (item.courierName !== undefined) row.courier_name = item.courierName;
   if (item.trackingNumber !== undefined) row.tracking_number = item.trackingNumber;
   if (item.fulfilledAt !== undefined) row.fulfilled_at = item.fulfilledAt;
+  if (item.editToken !== undefined) row.edit_token = item.editToken;
   if (item.createdAt !== undefined) row.created_at = item.createdAt;
   if (item.updatedAt !== undefined) row.updated_at = item.updatedAt;
   return row;
@@ -202,10 +211,49 @@ export async function getInducteeById(id: string): Promise<InducteeSubmission | 
   }
 }
 
+export async function getInducteeByEditToken(token: string): Promise<InducteeSubmission | null> {
+  if (!UUID_REGEX.test(token)) return null;
+  try {
+    const { data, error } = await supabase
+      .from("inductee_submissions")
+      .select("*")
+      .eq("edit_token", token)
+      .maybeSingle();
+
+    if (error || !data) return null;
+    return rowToInductee(data);
+  } catch (err) {
+    logger.error({ err }, "Error fetching inductee by edit token");
+    return null;
+  }
+}
+
+export async function findActiveInducteeByEmail(email: string): Promise<InducteeSubmission | null> {
+  const cleanEmail = email.trim().toLowerCase();
+  if (!cleanEmail) return null;
+  try {
+    const { data, error } = await supabase
+      .from("inductee_submissions")
+      .select("*")
+      .ilike("email", cleanEmail)
+      .neq("status", "declined")
+      .order("submitted_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (error || !data) return null;
+    return rowToInductee(data);
+  } catch (err) {
+    logger.error({ err }, "Error checking existing inductee submission by email");
+    return null;
+  }
+}
+
 export async function createInducteeSubmission(
   item: Omit<InducteeSubmission, "id" | "submittedAt" | "updatedAt"> & { id?: string }
 ): Promise<InducteeSubmission> {
   const row = inducteeToRow(item);
+  if (!row.edit_token) row.edit_token = randomUUID();
   row.submitted_at = new Date().toISOString();
   row.updated_at = new Date().toISOString();
 
@@ -309,10 +357,76 @@ export async function getHardcopyOrderById(id: string): Promise<HardcopyOrder | 
   }
 }
 
+export async function getHardcopyOrderByEditToken(token: string): Promise<HardcopyOrder | null> {
+  if (!UUID_REGEX.test(token)) return null;
+  try {
+    const { data, error } = await supabase
+      .from("hardcopy_orders")
+      .select("*")
+      .eq("edit_token", token)
+      .maybeSingle();
+
+    if (error || !data) return null;
+    return rowToOrder(data);
+  } catch (err) {
+    logger.error({ err }, "Error fetching hardcopy order by edit token");
+    return null;
+  }
+}
+
+export async function findActiveHardcopyOrder(params: {
+  certificateId?: string | null;
+  verificationCode?: string | null;
+  membershipNumber?: string | null;
+  recipientName?: string | null;
+  phone?: string | null;
+}): Promise<HardcopyOrder | null> {
+  try {
+    const orders = await getHardcopyOrders();
+    return (
+      orders.find((o) => {
+        if (params.certificateId && o.certificateId && o.certificateId === params.certificateId) {
+          return true;
+        }
+        if (
+          params.verificationCode &&
+          o.verificationCode &&
+          o.verificationCode.trim().toLowerCase() === params.verificationCode.trim().toLowerCase()
+        ) {
+          return true;
+        }
+        if (
+          params.membershipNumber &&
+          o.membershipNumber &&
+          o.membershipNumber.trim().toLowerCase() === params.membershipNumber.trim().toLowerCase()
+        ) {
+          return true;
+        }
+        if (
+          !params.certificateId &&
+          !params.verificationCode &&
+          !params.membershipNumber &&
+          params.recipientName &&
+          params.phone &&
+          o.recipientName.trim().toLowerCase() === params.recipientName.trim().toLowerCase() &&
+          o.phone.replace(/\s+/g, "") === params.phone.replace(/\s+/g, "")
+        ) {
+          return true;
+        }
+        return false;
+      }) ?? null
+    );
+  } catch (err) {
+    logger.error({ err }, "Error checking active hardcopy order");
+    return null;
+  }
+}
+
 export async function createHardcopyOrder(
   item: Omit<HardcopyOrder, "id" | "createdAt" | "updatedAt"> & { id?: string }
 ): Promise<HardcopyOrder> {
   const row = orderToRow(item);
+  if (!row.edit_token) row.edit_token = randomUUID();
   row.created_at = new Date().toISOString();
   row.updated_at = new Date().toISOString();
 

@@ -1,4 +1,4 @@
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect } from "react";
 import { Link } from "wouter";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -8,14 +8,17 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { useToast } from "@/hooks/use-toast";
 import { SlidingTopBanner } from "@/components/SlidingTopBanner";
 import { PublicHeader } from "@/components/PublicHeader";
-import { 
-  Upload, 
-  Image as ImageIcon, 
-  X, 
-  Link as LinkIcon, 
-  CheckCircle2, 
-  Clock, 
-  Building2, 
+import { useAuth } from "@/components/SupabaseAuthProvider";
+import { EditModeBanner, DuplicateConflictBanner } from "@/components/DuplicateSubmissionNotice";
+import { getInitialEditToken, persistEditToken, syncEditTokenToUrl } from "@/lib/editTokenStorage";
+import {
+  Upload,
+  Image as ImageIcon,
+  X,
+  Link as LinkIcon,
+  CheckCircle2,
+  Clock,
+  Building2,
   ArrowRight,
   Sparkles,
   Phone,
@@ -25,13 +28,18 @@ import {
   Package,
   MapPin,
   Truck,
-  Home as HomeIcon
+  Home as HomeIcon,
+  Edit3,
+  Loader2,
 } from "lucide-react";
 import { PassportPhoto } from "@/components/PassportPhoto";
 import { normalizeImageUrl } from "@/lib/imageUtils";
 
+const INDUCTEE_EDIT_TOKEN_KEY = "spsp_inductee_edit_token";
+
 export default function InducteeRegister() {
   const { toast } = useToast();
+  const { isAdmin } = useAuth();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const basePath = import.meta.env.BASE_URL.replace(/\/$/, "");
 
@@ -61,6 +69,52 @@ export default function InducteeRegister() {
   const [uploadMode, setUploadMode] = useState<"file" | "url">("file");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSubmitted, setIsSubmitted] = useState(false);
+  const [editToken, setEditToken] = useState<string | null>(null);
+  const [loadingExisting, setLoadingExisting] = useState(false);
+  const [existingStatus, setExistingStatus] = useState<string | null>(null);
+  const [duplicateConflict, setDuplicateConflict] = useState<{
+    message: string;
+    canResendEditLink?: boolean;
+  } | null>(null);
+  const [resendingLink, setResendingLink] = useState(false);
+  const [resendSent, setResendSent] = useState(false);
+
+  const isEditMode = Boolean(editToken);
+
+  useEffect(() => {
+    const token = getInitialEditToken(INDUCTEE_EDIT_TOKEN_KEY);
+    if (!token) return;
+    setLoadingExisting(true);
+    (async () => {
+      try {
+        const res = await fetch(`/api/inductees/submission/${encodeURIComponent(token)}`);
+        if (!res.ok) return;
+        const data = await res.json();
+        const sub = data.submission;
+        if (!sub) return;
+        setEditToken(token);
+        setExistingStatus(sub.status || null);
+        setFormData({
+          fullName: sub.fullName || "",
+          email: sub.email || "",
+          phone: sub.phone || "",
+          membershipCategory: sub.membershipCategory || "Full Member",
+          photoUrl: sub.photoUrl || "",
+          cohort: sub.cohort || cohortParam,
+          wantsHardCopy: Boolean(sub.wantsHardCopy),
+          deliveryAddress: sub.deliveryAddress || "",
+          city: sub.city || "",
+          state: sub.state || "",
+          deliveryNotes: sub.deliveryNotes || "",
+        });
+        if (sub.photoUrl) setPhotoPreview(sub.photoUrl);
+      } catch {
+        // Ignore stale edit token
+      } finally {
+        setLoadingExisting(false);
+      }
+    })();
+  }, []);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -137,6 +191,29 @@ export default function InducteeRegister() {
     if (fileInputRef.current) fileInputRef.current.value = "";
   };
 
+  const handleResendEditLink = async () => {
+    if (!formData.email.trim()) return;
+    setResendingLink(true);
+    try {
+      const res = await fetch("/api/inductees/resend-edit-link", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: formData.email.trim().toLowerCase() }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setResendSent(true);
+        toast({ title: "Edit Link Sent", description: data.message });
+      } else {
+        toast({ title: data.error || "Failed to send edit link", variant: "destructive" });
+      }
+    } catch {
+      toast({ title: "Network error sending edit link", variant: "destructive" });
+    } finally {
+      setResendingLink(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!formData.fullName.trim() || !formData.email.trim() || !formData.membershipCategory || !formData.phone.trim()) {
@@ -150,17 +227,40 @@ export default function InducteeRegister() {
     }
 
     setIsSubmitting(true);
+    setDuplicateConflict(null);
     try {
-      const res = await fetch("/api/inductees/register", {
-        method: "POST",
+      const endpoint = isEditMode
+        ? `/api/inductees/submission/${encodeURIComponent(editToken!)}`
+        : "/api/inductees/register";
+      const res = await fetch(endpoint, {
+        method: isEditMode ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(formData),
       });
 
       const data = await res.json();
       if (res.ok) {
+        const returnedToken = data.editToken || data.submission?.editToken || editToken;
+        if (returnedToken) {
+          persistEditToken(INDUCTEE_EDIT_TOKEN_KEY, returnedToken);
+          syncEditTokenToUrl(returnedToken);
+          setEditToken(returnedToken);
+        }
         setIsSubmitted(true);
+        toast({
+          title: isEditMode ? "Registration Updated!" : "Registration Submitted!",
+          description: data.message,
+        });
       } else {
+        if (res.status === 409) {
+          setDuplicateConflict({
+            message:
+              data.error ||
+              "An inductee registration for this email address already exists. Only editing is allowed.",
+            canResendEditLink: Boolean(data.canResendEditLink),
+          });
+          setResendSent(false);
+        }
         toast({ title: data.error || "Failed to submit registration", variant: "destructive" });
       }
     } catch {
@@ -183,9 +283,10 @@ export default function InducteeRegister() {
       {/* Top Header */}
       <PublicHeader
         variant="navy"
+        mode="standalone"
         subtitle="National Registry"
-        backHref="/"
-        backLabel="Back to Home"
+        backHref={isAdmin ? "/" : undefined}
+        backLabel={isAdmin ? "Back to Home" : undefined}
         maxWidthClass="max-w-4xl"
       />
 
@@ -263,17 +364,29 @@ export default function InducteeRegister() {
               </div>
             </div>
 
-            {/* Return to Public Site Button */}
-            <div className="pt-2">
-              <Button
-                asChild
-                className="w-full sm:w-auto h-12 px-8 bg-[#071e50] hover:bg-[#0b2b6f] text-white font-bold rounded-xl shadow-md transition-all cursor-pointer"
-              >
-                <Link href="/" className="flex items-center justify-center gap-2">
-                  <HomeIcon className="h-4 w-4" />
-                  Return to Public Site
-                </Link>
-              </Button>
+            <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-3">
+              {editToken && existingStatus !== "approved" && (
+                <Button
+                  type="button"
+                  onClick={() => setIsSubmitted(false)}
+                  variant="outline"
+                  className="w-full sm:w-auto h-12 px-7 border-[#071e50] text-[#071e50] hover:bg-blue-50 font-bold rounded-xl"
+                >
+                  <Edit3 className="h-4 w-4 mr-2" />
+                  Edit Submitted Details
+                </Button>
+              )}
+              {isAdmin && (
+                <Button
+                  asChild
+                  className="w-full sm:w-auto h-12 px-8 bg-[#071e50] hover:bg-[#0b2b6f] text-white font-bold rounded-xl shadow-md transition-all cursor-pointer"
+                >
+                  <Link href="/" className="flex items-center justify-center gap-2">
+                    <HomeIcon className="h-4 w-4" />
+                    Return to Public Site
+                  </Link>
+                </Button>
+              )}
             </div>
           </div>
         ) : (
@@ -352,10 +465,13 @@ export default function InducteeRegister() {
                     value={formData.email}
                     onChange={(e) => setFormData({ ...formData, email: e.target.value })}
                     required
-                    className="h-11"
+                    disabled={isEditMode}
+                    className="h-11 disabled:bg-slate-100 disabled:text-slate-700"
                   />
                   <p className="text-[11px] text-muted-foreground">
-                    Your digital certificate PDF will be transmitted here.
+                    {isEditMode
+                      ? "Registered email is locked in Edit Mode to prevent duplicate records."
+                      : "Your digital certificate PDF will be transmitted here."}
                   </p>
                 </div>
 
@@ -578,15 +694,37 @@ export default function InducteeRegister() {
                 )}
               </div>
 
-              {/* Submit Button */}
-              <div className="pt-2">
+              <div className="pt-2 space-y-4">
+                {loadingExisting && (
+                  <div className="flex items-center gap-2 text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+                    <Loader2 className="h-4 w-4 animate-spin text-[#071e50]" />
+                    Loading your existing registration...
+                  </div>
+                )}
+                {isEditMode && <EditModeBanner />}
+                {duplicateConflict && (
+                  <DuplicateConflictBanner
+                    message={duplicateConflict.message}
+                    email={formData.email}
+                    canResendEditLink={duplicateConflict.canResendEditLink}
+                    onResendEditLink={handleResendEditLink}
+                    resending={resendingLink}
+                    resendSent={resendSent}
+                  />
+                )}
                 <Button
                   type="submit"
-                  disabled={isSubmitting}
+                  disabled={isSubmitting || existingStatus === "approved"}
                   className="w-full h-12 text-base font-bold bg-[#071e50] hover:bg-[#0b2b6f] text-white shadow-md rounded-xl transition-all cursor-pointer"
                 >
                   {isSubmitting ? (
-                    "Submitting Application..."
+                    isEditMode
+                      ? "Saving Registration Updates..."
+                      : "Submitting Application..."
+                  ) : isEditMode ? (
+                    <span className="flex items-center justify-center gap-2">
+                      Save Updated Registration <ArrowRight className="h-4 w-4" />
+                    </span>
                   ) : (
                     <span className="flex items-center justify-center gap-2">
                       Submit Induction Details <ArrowRight className="h-4 w-4" />

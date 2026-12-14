@@ -1,4 +1,5 @@
 import { Router, type IRouter } from "express";
+import { randomUUID } from "crypto";
 import { supabase } from "../lib/supabase";
 import { logger } from "../lib/logger";
 import { requireAdmin } from "../middlewares/auth";
@@ -12,11 +13,18 @@ import {
   computeCohort,
 } from "../lib/certGen";
 import { getNextSerial } from "../lib/serial";
-import { sendCertificateEmail, sendHardcopyNotificationEmail } from "../lib/email";
+import {
+  getAppBaseUrl,
+  sendCertificateEmail,
+  sendHardcopyNotificationEmail,
+  sendSubmissionEditLinkEmail,
+} from "../lib/email";
 import { invalidateStatsCache } from "./certificates";
 import {
   getInducteeSubmissions,
   getInducteeById,
+  getInducteeByEditToken,
+  findActiveInducteeByEmail,
   createInducteeSubmission,
   updateInducteeSubmission,
   deleteInducteeSubmission,
@@ -28,6 +36,28 @@ import { processAndStorePhoto } from "../lib/photoStorage";
 import { quotePostgrestValue } from "../lib/supabaseQuery";
 
 const router: IRouter = Router();
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function toPublicInducteeView(sub: InducteeSubmission) {
+  return {
+    id: sub.id,
+    fullName: sub.fullName,
+    email: sub.email,
+    phone: sub.phone,
+    membershipCategory: sub.membershipCategory,
+    photoUrl: sub.photoUrl,
+    cohort: sub.cohort,
+    status: sub.status,
+    wantsHardCopy: sub.wantsHardCopy,
+    deliveryAddress: sub.deliveryAddress,
+    city: sub.city,
+    state: sub.state,
+    deliveryNotes: sub.deliveryNotes,
+    editToken: sub.editToken,
+    submittedAt: sub.submittedAt,
+    updatedAt: sub.updatedAt,
+  };
+}
 
 async function findCertificateForInductee(
   inductee: InducteeSubmission,
@@ -102,6 +132,18 @@ router.post("/inductees/register", publicFormRateLimiter, async (req, res): Prom
       return;
     }
 
+    const normalizedEmail = String(email).trim().toLowerCase();
+    const existingByEmail = await findActiveInducteeByEmail(normalizedEmail);
+    if (existingByEmail) {
+      res.status(409).json({
+        error:
+          "An inductee registration with this email address already exists. Duplicate submissions are not permitted—please edit your existing registration instead.",
+        code: "DUPLICATE_SUBMISSION",
+        canResendEditLink: true,
+      });
+      return;
+    }
+
     // Process photo to kilobytes and store in Supabase storage before DB insertion
     const processedPhotoUrl = photoUrl
       ? await processAndStorePhoto(photoUrl, `inductee_${slugify(fullName)}`)
@@ -109,7 +151,7 @@ router.post("/inductees/register", publicFormRateLimiter, async (req, res): Prom
 
     const newSubmission = await createInducteeSubmission({
       fullName: fullName.trim(),
-      email: email.trim().toLowerCase(),
+      email: normalizedEmail,
       phone: phone ? phone.trim() : null,
       membershipCategory,
       photoUrl: processedPhotoUrl,
@@ -133,11 +175,156 @@ router.post("/inductees/register", publicFormRateLimiter, async (req, res): Prom
     res.status(201).json({
       success: true,
       message: "Your induction application has been received and is pending Secretariat review.",
-      submission: newSubmission,
+      editToken: newSubmission.editToken,
+      submission: toPublicInducteeView(newSubmission),
     });
   } catch (err: any) {
     logger.error({ err }, "Error submitting inductee registration");
     res.status(500).json({ error: err.message || "Failed to submit registration" });
+  }
+});
+
+// GET /inductees/submission/:token — Load Own Inductee Registration for Edit Mode
+router.get("/inductees/submission/:token", async (req, res): Promise<void> => {
+  try {
+    const token = String(req.params.token || "").trim();
+    if (!UUID_REGEX.test(token)) {
+      res.status(400).json({ error: "Invalid edit token" });
+      return;
+    }
+    const existing = await getInducteeByEditToken(token);
+    if (!existing) {
+      res.status(404).json({ error: "Inductee registration not found for this edit link" });
+      return;
+    }
+    res.json({ submission: toPublicInducteeView(existing) });
+  } catch (err: any) {
+    logger.error({ err }, "Error loading inductee registration by edit token");
+    res.status(500).json({ error: err.message || "Failed to load registration" });
+  }
+});
+
+// PATCH /inductees/submission/:token — Edit Existing Inductee Registration Only
+router.patch("/inductees/submission/:token", publicFormRateLimiter, async (req, res): Promise<void> => {
+  try {
+    const token = String(req.params.token || "").trim();
+    if (!UUID_REGEX.test(token)) {
+      res.status(400).json({ error: "Invalid edit token" });
+      return;
+    }
+    const existing = await getInducteeByEditToken(token);
+    if (!existing) {
+      res.status(404).json({ error: "Inductee registration not found for this edit link" });
+      return;
+    }
+    if (existing.status === "approved") {
+      res.status(409).json({ error: "This induction registration has already been approved and can no longer be edited." });
+      return;
+    }
+
+    const {
+      fullName,
+      email,
+      phone,
+      membershipCategory,
+      photoUrl,
+      cohort,
+      wantsHardCopy,
+      deliveryAddress,
+      city,
+      state,
+      deliveryNotes,
+    } = req.body;
+
+    if (email !== undefined) {
+      const normalizedEmail = String(email).trim().toLowerCase();
+      if (!normalizedEmail || !normalizedEmail.includes("@")) {
+        res.status(400).json({ error: "A valid email address is required." });
+        return;
+      }
+      if (normalizedEmail !== existing.email) {
+        const clash = await findActiveInducteeByEmail(normalizedEmail);
+        if (clash && clash.id !== existing.id) {
+          res.status(409).json({
+            error: "Another active inductee registration already uses that email address.",
+            code: "DUPLICATE_SUBMISSION",
+          });
+          return;
+        }
+      }
+    }
+
+    let nextPhotoUrl = existing.photoUrl;
+    if (typeof photoUrl === "string" && photoUrl.trim()) {
+      if (photoUrl.startsWith("data:") || photoUrl.trim() !== existing.photoUrl) {
+        nextPhotoUrl = await processAndStorePhoto(photoUrl.trim(), `inductee_${slugify(fullName || existing.fullName)}`);
+      }
+    }
+
+    const updates: Partial<InducteeSubmission> = {
+      ...(typeof fullName === "string" && fullName.trim() ? { fullName: fullName.trim() } : {}),
+      ...(typeof email === "string" && email.trim() ? { email: email.trim().toLowerCase() } : {}),
+      ...(phone !== undefined ? { phone: phone ? String(phone).trim() : null } : {}),
+      ...(typeof membershipCategory === "string" && membershipCategory.trim()
+        ? { membershipCategory: membershipCategory.trim() }
+        : {}),
+      ...(nextPhotoUrl !== existing.photoUrl ? { photoUrl: nextPhotoUrl } : {}),
+      ...(typeof cohort === "string" && cohort.trim() ? { cohort: cohort.trim() } : {}),
+      ...(wantsHardCopy !== undefined ? { wantsHardCopy: Boolean(wantsHardCopy) } : {}),
+      ...(deliveryAddress !== undefined
+        ? { deliveryAddress: deliveryAddress ? String(deliveryAddress).trim() : null }
+        : {}),
+      ...(city !== undefined ? { city: city ? String(city).trim() : null } : {}),
+      ...(state !== undefined ? { state: state ? String(state).trim() : null } : {}),
+      ...(deliveryNotes !== undefined ? { deliveryNotes: deliveryNotes ? String(deliveryNotes).trim() : null } : {}),
+    };
+
+    const updated = await updateInducteeSubmission(existing.id, updates);
+    res.json({
+      success: true,
+      message: "Your existing induction registration has been updated.",
+      submission: updated ? toPublicInducteeView(updated) : null,
+    });
+  } catch (err: any) {
+    logger.error({ err }, "Error updating inductee registration by edit token");
+    res.status(500).json({ error: err.message || "Failed to update registration" });
+  }
+});
+
+// POST /inductees/resend-edit-link — Email Private Edit Link for Active Registration
+router.post("/inductees/resend-edit-link", publicFormRateLimiter, async (req, res): Promise<void> => {
+  try {
+    const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+    if (!email || !email.includes("@")) {
+      res.status(400).json({ error: "Please enter a valid email address." });
+      return;
+    }
+
+    const existing = await findActiveInducteeByEmail(email);
+    if (existing) {
+      let editToken = existing.editToken;
+      if (!editToken) {
+        editToken = randomUUID();
+        await updateInducteeSubmission(existing.id, { editToken });
+      }
+      const editUrl = `${getAppBaseUrl()}/inductees/register?edit=${editToken}`;
+      await sendSubmissionEditLinkEmail({
+        fullName: existing.fullName,
+        email: existing.email,
+        portalTitle: "Inductee Certificate Registration",
+        editUrl,
+        referenceLabel: existing.cohort,
+      }).catch((err) => logger.error({ err }, "Failed to email inductee edit link"));
+    }
+
+    res.json({
+      success: true,
+      message:
+        "If an active inductee registration exists for that email address, your private edit link has been sent to your inbox.",
+    });
+  } catch (err: any) {
+    logger.error({ err }, "Error resending inductee edit link");
+    res.status(500).json({ error: err.message || "Failed to process edit link request" });
   }
 });
 

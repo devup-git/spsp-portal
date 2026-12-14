@@ -1,12 +1,14 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { Link, useLocation } from "wouter";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { useUser } from "@/components/SupabaseAuthProvider";
+import { useAuth, useUser } from "@/components/SupabaseAuthProvider";
 import { SlidingTopBanner } from "@/components/SlidingTopBanner";
 import { PublicHeader } from "@/components/PublicHeader";
+import { EditModeBanner, DuplicateConflictBanner } from "@/components/DuplicateSubmissionNotice";
+import { getInitialEditToken, persistEditToken } from "@/lib/editTokenStorage";
 import { useToast } from "@/hooks/use-toast";
 import { 
   Search, 
@@ -33,16 +35,20 @@ const basePath = import.meta.env.BASE_URL.replace(/\/$/, "");
 
 export default function Home() {
   const { isSignedIn } = useUser();
+  const { isAdmin } = useAuth();
   const [, setLocation] = useLocation();
   const { toast } = useToast();
   const [searchQuery, setSearchQuery] = useState("");
 
   // Hard Copy Direct Order Dialog state
+  const HARDCOPY_TOKEN_KEY = "spsp_hardcopy_edit_token";
   const [isOrderModalOpen, setIsOrderModalOpen] = useState(false);
   const [certQuery, setCertQuery] = useState("");
   const [verifiedCert, setVerifiedCert] = useState<any>(null);
   const [isVerifyingCert, setIsVerifyingCert] = useState(false);
   const [isSubmittingOrder, setIsSubmittingOrder] = useState(false);
+  const [orderEditToken, setOrderEditToken] = useState<string | null>(null);
+  const [orderConflictError, setOrderConflictError] = useState<string | null>(null);
   const [orderForm, setOrderForm] = useState({
     deliveryAddress: "",
     city: "",
@@ -51,6 +57,38 @@ export default function Home() {
     deliveryNotes: "",
   });
   const [receiptData, setReceiptData] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isOrderModalOpen) return;
+    const savedToken = getInitialEditToken(HARDCOPY_TOKEN_KEY);
+    if (!savedToken) return;
+    (async () => {
+      try {
+        const res = await fetch(`/api/orders/hardcopy/by-token/${encodeURIComponent(savedToken)}`);
+        if (!res.ok) return;
+        const data = await res.json();
+        const ord = data.order;
+        if (!ord || ord.dispatchStatus === "dispatched" || ord.dispatchStatus === "delivered") return;
+        setOrderEditToken(savedToken);
+        setVerifiedCert({
+          id: ord.certificateId,
+          verificationCode: ord.verificationCode,
+          membershipNumber: ord.membershipNumber,
+          fullName: ord.recipientName,
+          membershipCategory: ord.category,
+        });
+        setOrderForm({
+          deliveryAddress: ord.deliveryAddress || "",
+          city: ord.city || "",
+          state: ord.state || "",
+          phone: ord.phone || "",
+          deliveryNotes: ord.deliveryNotes || "",
+        });
+      } catch {
+        // Ignore stale token
+      }
+    })();
+  }, [isOrderModalOpen]);
 
   const handleReceiptUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -108,34 +146,55 @@ export default function Home() {
     if (!verifiedCert) return;
 
     setIsSubmittingOrder(true);
+    setOrderConflictError(null);
     try {
-      const res = await fetch("/api/orders/hardcopy", {
-        method: "POST",
+      const endpoint = orderEditToken
+        ? `/api/orders/hardcopy/by-token/${encodeURIComponent(orderEditToken)}`
+        : "/api/orders/hardcopy";
+      const res = await fetch(endpoint, {
+        method: orderEditToken ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          certificateId: verifiedCert.id,
-          verificationCode: verifiedCert.verificationCode,
-          membershipNumber: verifiedCert.membershipNumber,
-          recipientName: verifiedCert.fullName,
-          category: verifiedCert.membershipCategory,
-          receiptUrl: receiptData,
-          ...orderForm,
-        }),
+        body: JSON.stringify(
+          orderEditToken
+            ? {
+                recipientName: verifiedCert.fullName,
+                ...(receiptData ? { receiptUrl: receiptData } : {}),
+                ...orderForm,
+              }
+            : {
+                certificateId: verifiedCert.id,
+                verificationCode: verifiedCert.verificationCode,
+                membershipNumber: verifiedCert.membershipNumber,
+                recipientName: verifiedCert.fullName,
+                category: verifiedCert.membershipCategory,
+                receiptUrl: receiptData,
+                ...orderForm,
+              },
+        ),
       });
 
       const data = await res.json();
       if (res.ok) {
+        const savedToken = data.editToken || data.order?.editToken || orderEditToken;
+        if (savedToken) {
+          persistEditToken(HARDCOPY_TOKEN_KEY, savedToken);
+          setOrderEditToken(savedToken);
+        }
         toast({
-          title: "Hard Copy Order Received!",
-          description: "Your dispatch request has been logged with the Secretariat.",
+          title: orderEditToken ? "Hard Copy Order Updated!" : "Hard Copy Order Received!",
+          description: orderEditToken
+            ? "Your existing dispatch order has been updated."
+            : "Your dispatch request has been logged with the Secretariat.",
         });
         setIsOrderModalOpen(false);
-        setVerifiedCert(null);
-        setCertQuery("");
         setReceiptData(null);
-        setOrderForm({ deliveryAddress: "", city: "", state: "", phone: "", deliveryNotes: "" });
+      } else if (res.status === 409) {
+        setOrderConflictError(
+          data.error ||
+            "An active hardcopy order already exists for this certificate. Only one order can be placed and edited.",
+        );
       } else {
-        toast({ title: data.error || "Failed to create order", variant: "destructive" });
+        toast({ title: data.error || "Failed to submit order", variant: "destructive" });
       }
     } catch {
       toast({ title: "Network error submitting order", variant: "destructive" });
@@ -151,7 +210,7 @@ export default function Home() {
       <SlidingTopBanner />
 
       {/* ── Navbar ──────────────────────────────────────────────────────── */}
-      <PublicHeader variant="dark" isSignedIn={isSignedIn} />
+      <PublicHeader mode="home" variant="dark" isSignedIn={isSignedIn} />
 
       {/* ── Hero & Search Section ────────────────────────────────────────── */}
       <section className="relative pt-16 pb-20 md:pt-24 md:pb-28 overflow-hidden">
@@ -201,33 +260,35 @@ export default function Home() {
               </div>
             </form>
 
-            {/* Verified Example Lookups */}
-            <div className="flex items-center justify-center gap-3 text-xs text-slate-400 mt-4 flex-wrap">
-              <span className="text-slate-400 font-medium">Try verified example lookups:</span>
-              <button
-                type="button"
-                onClick={() => setLocation("/verify/SPSP-FM-2026-0001")}
-                className="px-2.5 py-1 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-amber-300 font-mono border border-slate-700 transition-colors cursor-pointer"
-              >
-                SPSP-FM-2026-0001
-              </button>
-              <span>•</span>
-              <button
-                type="button"
-                onClick={() => setLocation("/verify/SPSP-F-2026-0001")}
-                className="px-2.5 py-1 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-amber-300 font-mono border border-slate-700 transition-colors cursor-pointer"
-              >
-                SPSP-F-2026-0001
-              </button>
-              <span>•</span>
-              <button
-                type="button"
-                onClick={() => setLocation("/verify/SPSP-AM-2026-0001")}
-                className="px-2.5 py-1 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-emerald-300 font-mono border border-slate-700 transition-colors cursor-pointer"
-              >
-                SPSP-AM-2026-0001
-              </button>
-            </div>
+            {/* Verified Example Lookups (Admin only) */}
+            {isAdmin && (
+              <div className="flex items-center justify-center gap-3 text-xs text-slate-400 mt-4 flex-wrap">
+                <span className="text-slate-400 font-medium">Try verified example lookups:</span>
+                <button
+                  type="button"
+                  onClick={() => setLocation("/verify/SPSP-FM-2026-0001")}
+                  className="px-2.5 py-1 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-amber-300 font-mono border border-slate-700 transition-colors cursor-pointer"
+                >
+                  SPSP-FM-2026-0001
+                </button>
+                <span>•</span>
+                <button
+                  type="button"
+                  onClick={() => setLocation("/verify/SPSP-F-2026-0001")}
+                  className="px-2.5 py-1 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-amber-300 font-mono border border-slate-700 transition-colors cursor-pointer"
+                >
+                  SPSP-F-2026-0001
+                </button>
+                <span>•</span>
+                <button
+                  type="button"
+                  onClick={() => setLocation("/verify/SPSP-AM-2026-0001")}
+                  className="px-2.5 py-1 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-emerald-300 font-mono border border-slate-700 transition-colors cursor-pointer"
+                >
+                  SPSP-AM-2026-0001
+                </button>
+              </div>
+            )}
             {/* Certificate Correction / Recertification & Membership Join Banner */}
             <div className="mt-8 pt-6 border-t border-slate-800/80 flex flex-col sm:flex-row items-center justify-center gap-3 text-xs text-slate-400">
               <span className="text-slate-300">Interested in joining SPSP or need certificate corrections?</span>
@@ -474,6 +535,16 @@ export default function Home() {
               </form>
             ) : (
               <form onSubmit={handleCreateHardcopyOrder} className="space-y-4 pt-1 text-left">
+                {orderEditToken && (
+                  <EditModeBanner
+                    tone="dark"
+                    title="Edit Mode — Existing Hardcopy Order"
+                    description="You already have an active framed certificate dispatch order. Update your delivery details or receipt below."
+                  />
+                )}
+                {orderConflictError && (
+                  <DuplicateConflictBanner tone="dark" message={orderConflictError} />
+                )}
                 {/* Official Bank Details Card */}
                 <div className="bg-amber-500/10 border border-amber-500/30 rounded-xl p-3.5 text-xs space-y-2">
                   <div className="font-bold text-amber-400 flex items-center gap-1.5 text-xs uppercase tracking-wider">
@@ -592,7 +663,13 @@ export default function Home() {
                     disabled={isSubmittingOrder}
                     className="w-full sm:w-auto min-h-[44px] bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-bold shadow-lg"
                   >
-                    {isSubmittingOrder ? "Submitting Dispatch Request..." : "Confirm Framed Certificate Order"}
+                    {isSubmittingOrder
+                      ? orderEditToken
+                        ? "Saving Order Changes..."
+                        : "Submitting Dispatch Request..."
+                      : orderEditToken
+                      ? "Save Updated Order"
+                      : "Confirm Framed Certificate Order"}
                   </Button>
                 </DialogFooter>
               </form>
@@ -613,18 +690,25 @@ export default function Home() {
           </div>
 
           <div className="flex flex-wrap items-center justify-center gap-x-6 gap-y-3">
-            <a href="https://spsp.org.ng" target="_blank" rel="noreferrer" className="hover:text-amber-400 transition-colors flex items-center gap-1">
-              Official Website <ExternalLink className="h-3 w-3" />
-            </a>
             <Link href="/join" className="hover:text-emerald-400 transition-colors">
               Join SPSP
             </Link>
-            <Link href="/inductees/register" className="hover:text-amber-400 transition-colors">
-              Inductees Portal
+            <Link href="/support" className="hover:text-amber-400 transition-colors">
+              Corrections &amp; Claims
             </Link>
-            <Link href="/admin/dashboard" className="hover:text-amber-400 transition-colors">
-              Secretariat Login
-            </Link>
+            {isAdmin && (
+              <>
+                <a href="https://spsp.org.ng" target="_blank" rel="noreferrer" className="hover:text-amber-400 transition-colors flex items-center gap-1">
+                  Official Website <ExternalLink className="h-3 w-3" />
+                </a>
+                <Link href="/inductees/register" className="hover:text-amber-400 transition-colors">
+                  Inductees Portal
+                </Link>
+                <Link href="/admin/dashboard" className="hover:text-amber-400 transition-colors">
+                  Secretariat Login
+                </Link>
+              </>
+            )}
           </div>
         </div>
 

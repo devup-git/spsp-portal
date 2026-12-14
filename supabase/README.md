@@ -80,8 +80,10 @@ Stores prospective member applications submitted via `/join` with mandatory paym
   - `payment_evidence_path`: Private Supabase Storage path under `certificates/application-receipts/`
   - `confirmation_email_sent`, `confirmation_email_sent_at`: Automated interest acknowledgment tracking
   - `training_notified`, `training_notified_at`, `training_batch`: Training & induction batch dispatch tracking
-  - `status`: `pending` | `payment_verified` | `training_scheduled` | `inducted` | `declined`
+  - `status`: `pending` | `approved` | `payment_verified` | `date_confirmed` | `training_scheduled` | `inducted` | `declined`
+  - `edit_token`, `date_confirmation_token`, `available_date_options` (JSONB), `confirmed_date`, `date_confirmed_at`, `approved_at` (Migration 006)
   - `admin_notes`, `inductee_submission_id`, `created_at`, `updated_at`
+  - Public forms (`membership_applications`, `inductee_submissions`, `hardcopy_orders`, `certificate_requests`, `conference_participants`) each carry an `edit_token` (Migration 006) to prevent duplicate submissions and support token-scoped edits.
 
 ### 5. Atomic Serial Number Functions (`next_certificate_serial`, `next_conference_serial`)
 ```sql

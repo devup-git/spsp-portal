@@ -33,6 +33,30 @@ export function isAdminUser(user: any): boolean {
 }
 
 /**
+ * Non-throwing optional check used on shared endpoints (e.g., conference registration)
+ * where authenticated admins retain multi-record creation privileges while
+ * unauthenticated / public callers are restricted to single-submission edit-only mode.
+ */
+export async function hasValidAdminSession(req: Request): Promise<boolean> {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith("Bearer ")) {
+    return false;
+  }
+  const token = authHeader.split(" ")[1];
+  if (!token) return false;
+  try {
+    const {
+      data: { user },
+      error,
+    } = await supabase.auth.getUser(token);
+    if (error || !user) return false;
+    return isAdminUser(user);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Supabase Auth middleware — validates JWT bearer tokens.
  * No demo bypasses. No dev-mode shortcuts.
  */

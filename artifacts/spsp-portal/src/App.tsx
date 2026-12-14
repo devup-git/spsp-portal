@@ -17,6 +17,7 @@ const Inductees = lazy(() => import("@/pages/Inductees"));
 const MembershipApplications = lazy(() => import("@/pages/MembershipApplications"));
 const InducteeRegister = lazy(() => import("@/pages/InducteeRegister"));
 const MembershipApply = lazy(() => import("@/pages/MembershipApply"));
+const MembershipApplicationConfirmDate = lazy(() => import("@/pages/MembershipApplicationConfirmDate"));
 const HardcopyOrders = lazy(() => import("@/pages/HardcopyOrders"));
 const SignInPage = lazy(() => import("@/pages/SignIn"));
 const ConferenceParticipants = lazy(() => import("@/pages/ConferenceParticipants"));
@@ -98,6 +99,8 @@ function SupabaseProviderWithRoutes() {
               <Route path="/admin/orders" component={HardcopyOrders} />
               <Route path="/inductees/register" component={InducteeRegister} />
               <Route path="/join" component={MembershipApply} />
+              <Route path="/join/confirm/:token" component={MembershipApplicationConfirmDate} />
+              <Route path="/applications/confirm/:token" component={MembershipApplicationConfirmDate} />
               <Route path="/apply" component={MembershipApply} />
               <Route path="/membership/apply" component={MembershipApply} />
               <Route path="/verify" component={VerifyCertificate} />

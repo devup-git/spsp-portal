@@ -1,9 +1,11 @@
 import { Link } from "wouter";
 import { Button } from "@/components/ui/button";
 import { AlertCircle } from "lucide-react";
+import { useAuth } from "@/components/SupabaseAuthProvider";
 
 export default function NotFound() {
   const basePath = import.meta.env.BASE_URL.replace(/\/$/, "");
+  const { isAdmin } = useAuth();
 
   return (
     <div className="min-h-[100dvh] flex flex-col items-center justify-center bg-background px-4 relative overflow-hidden">
@@ -29,9 +31,15 @@ export default function NotFound() {
           </p>
         </div>
 
-        <Button asChild className="w-full h-11 bg-primary hover:bg-primary/95 text-white font-semibold rounded-md shadow-sm">
-          <Link href="/">Go to Home</Link>
-        </Button>
+        {isAdmin ? (
+          <Button asChild className="w-full h-11 bg-primary hover:bg-primary/95 text-white font-semibold rounded-md shadow-sm">
+            <Link href="/">Go to Home</Link>
+          </Button>
+        ) : (
+          <p className="text-xs text-muted-foreground">
+            Please verify the standalone link provided by the SPSP National Secretariat.
+          </p>
+        )}
       </div>
     </div>
   );

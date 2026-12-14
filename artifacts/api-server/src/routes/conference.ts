@@ -2,12 +2,15 @@ import { Router, type IRouter } from "express";
 import { supabase } from "../lib/supabase";
 import { generateConferenceCertificatePdf, generateConferenceVerificationCode } from "../lib/confCertGen";
 import { sendConferenceCertificateEmail } from "../lib/confEmail";
+import { getAppBaseUrl, sendSubmissionEditLinkEmail } from "../lib/email";
 import { logger } from "../lib/logger";
 import { randomUUID } from "crypto";
-import { requireAdmin } from "../middlewares/auth";
+import { requireAdmin, hasValidAdminSession } from "../middlewares/auth";
 import { publicFormRateLimiter } from "../middlewares/rateLimit";
 import { fetchAllRows, buildSafeIlikePattern } from "../lib/supabaseQuery";
 import { runWithConcurrency } from "../lib/asyncBatch";
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // CONFERENCE PARTICIPATION CERTIFICATE ROUTES
@@ -53,6 +56,7 @@ function mapDbRow(row: any) {
     verificationUrl: row.verification_url,
     pdfUrl: row.pdf_url ?? null,
     downloadToken: row.download_token,
+    editToken: row.edit_token ?? null,
     emailSent: row.email_sent ?? false,
     status: row.status,
     createdAt: row.created_at ? new Date(row.created_at).toISOString() : null,
@@ -159,6 +163,7 @@ async function createParticipantRecord(data: {
       verification_url: verificationUrl,
       pdf_url: pdfUrl,
       download_token: downloadToken,
+      edit_token: randomUUID(),
       email_sent: false,
       status: "active",
     })
@@ -184,44 +189,64 @@ router.post("/conference/participants", publicFormRateLimiter, async (req, res):
       return;
     }
 
+    const isAdmin = await hasValidAdminSession(req);
     const targetNameKey = normalizeConfName(fullName);
     const targetPaperKey = normalizeConfPaper(paperTitle);
+    const normalizedEmail = email ? String(email).trim().toLowerCase() : null;
     let record: any = null;
     let deduplicated = false;
 
-    if (targetNameKey && targetPaperKey) {
-      const candidates = await fetchAllRows((from, to) =>
-        supabase
+    const candidates = await fetchAllRows((from, to) =>
+      supabase
+        .from("conference_participants")
+        .select("*")
+        .eq("status", "active")
+        .range(from, to),
+    );
+
+    const existingByEmail =
+      !isAdmin && normalizedEmail
+        ? candidates.find((r) => (r.email || "").trim().toLowerCase() === normalizedEmail)
+        : undefined;
+
+    const existingByNameAndPaper =
+      targetNameKey && targetPaperKey
+        ? candidates.find(
+            (r) =>
+              normalizeConfName(r.full_name) === targetNameKey &&
+              normalizeConfPaper(r.paper_title) === targetPaperKey,
+          )
+        : undefined;
+
+    const duplicate = existingByEmail || existingByNameAndPaper;
+
+    if (duplicate && !isAdmin) {
+      res.status(409).json({
+        error:
+          "A conference registration for this email or paper title already exists. Duplicate registrations are not allowed—please edit your existing registration instead.",
+        code: "DUPLICATE_SUBMISSION",
+        canResendEditLink: Boolean(duplicate.email),
+      });
+      return;
+    }
+
+    if (duplicate && isAdmin && existingByNameAndPaper) {
+      deduplicated = true;
+      const updates: Record<string, any> = {};
+      const cleanEmail = normalizedEmail;
+      const cleanInst = institution?.trim() || null;
+      if (cleanEmail && cleanEmail !== duplicate.email) updates.email = cleanEmail;
+      if (cleanInst && cleanInst !== duplicate.institution) updates.institution = cleanInst;
+
+      if (Object.keys(updates).length > 0) {
+        const { data: updatedRows } = await supabase
           .from("conference_participants")
-          .select("*")
-          .eq("status", "active")
-          .range(from, to),
-      );
-
-      const existing = candidates.find(
-        (r) =>
-          normalizeConfName(r.full_name) === targetNameKey &&
-          normalizeConfPaper(r.paper_title) === targetPaperKey
-      );
-
-      if (existing) {
-        deduplicated = true;
-        const updates: Record<string, any> = {};
-        const cleanEmail = email?.trim().toLowerCase() || null;
-        const cleanInst = institution?.trim() || null;
-        if (cleanEmail && cleanEmail !== existing.email) updates.email = cleanEmail;
-        if (cleanInst && cleanInst !== existing.institution) updates.institution = cleanInst;
-
-        if (Object.keys(updates).length > 0) {
-          const { data: updatedRows } = await supabase
-            .from("conference_participants")
-            .update({ ...updates, updated_at: new Date().toISOString() })
-            .eq("id", existing.id)
-            .select();
-          record = updatedRows?.[0] || { ...existing, ...updates };
-        } else {
-          record = existing;
-        }
+          .update({ ...updates, updated_at: new Date().toISOString() })
+          .eq("id", duplicate.id)
+          .select();
+        record = updatedRows?.[0] || { ...duplicate, ...updates };
+      } else {
+        record = duplicate;
       }
     }
 
@@ -258,10 +283,176 @@ router.post("/conference/participants", publicFormRateLimiter, async (req, res):
       }
     }
 
-    res.status(deduplicated ? 200 : 201).json({ ...mapped, participant: mapped, deduplicated });
+    res.status(deduplicated ? 200 : 201).json({
+      ...mapped,
+      editToken: mapped.editToken,
+      participant: mapped,
+      deduplicated,
+    });
   } catch (err: any) {
     logger.error({ err }, "Error creating conference participant");
     res.status(500).json({ error: err.message || "Failed to create participant" });
+  }
+});
+
+// ── GET /conference/participants/submission/:token — Load Own Participant for Edit Mode ─
+router.get("/conference/participants/submission/:token", async (req, res): Promise<void> => {
+  try {
+    const token = String(req.params.token || "").trim();
+    if (!UUID_REGEX.test(token)) {
+      res.status(400).json({ error: "Invalid edit token" });
+      return;
+    }
+    const { data, error } = await supabase
+      .from("conference_participants")
+      .select("*")
+      .eq("edit_token", token)
+      .maybeSingle();
+
+    if (error) throw error;
+    if (!data) {
+      res.status(404).json({ error: "Conference registration not found for this edit link" });
+      return;
+    }
+    res.json({ participant: mapDbRow(data) });
+  } catch (err: any) {
+    logger.error({ err }, "Error loading conference participant by edit token");
+    res.status(500).json({ error: err.message || "Failed to load registration" });
+  }
+});
+
+// ── PATCH /conference/participants/submission/:token — Edit Own Conference Registration Only ─
+router.patch("/conference/participants/submission/:token", publicFormRateLimiter, async (req, res): Promise<void> => {
+  try {
+    const token = String(req.params.token || "").trim();
+    if (!UUID_REGEX.test(token)) {
+      res.status(400).json({ error: "Invalid edit token" });
+      return;
+    }
+    const { data: existing, error: fetchErr } = await supabase
+      .from("conference_participants")
+      .select("*")
+      .eq("edit_token", token)
+      .maybeSingle();
+
+    if (fetchErr) throw fetchErr;
+    if (!existing) {
+      res.status(404).json({ error: "Conference registration not found for this edit link" });
+      return;
+    }
+
+    const { fullName, email, paperTitle, institution } = req.body;
+    const nextFullName = typeof fullName === "string" && fullName.trim() ? fullName.trim() : existing.full_name;
+    const nextPaperTitle = typeof paperTitle === "string" && paperTitle.trim() ? paperTitle.trim() : existing.paper_title;
+    const nextEmail = email !== undefined ? (email ? String(email).trim().toLowerCase() : null) : existing.email;
+
+    const candidates = await fetchAllRows((from, to) =>
+      supabase
+        .from("conference_participants")
+        .select("id, full_name, paper_title, email")
+        .eq("status", "active")
+        .range(from, to),
+    );
+
+    if (nextEmail && nextEmail !== (existing.email || "").trim().toLowerCase()) {
+      const emailClash = candidates.find(
+        (r) => r.id !== existing.id && (r.email || "").trim().toLowerCase() === nextEmail,
+      );
+      if (emailClash) {
+        res.status(409).json({
+          error: "Another conference registration already uses that email address.",
+          code: "DUPLICATE_SUBMISSION",
+        });
+        return;
+      }
+    }
+
+    const targetNameKey = normalizeConfName(nextFullName);
+    const targetPaperKey = normalizeConfPaper(nextPaperTitle);
+    const paperClash = candidates.find(
+      (r) =>
+        r.id !== existing.id &&
+        normalizeConfName(r.full_name) === targetNameKey &&
+        normalizeConfPaper(r.paper_title) === targetPaperKey,
+    );
+    if (paperClash) {
+      res.status(409).json({
+        error: "Another conference registration already matches that participant name and paper title.",
+        code: "DUPLICATE_SUBMISSION",
+      });
+      return;
+    }
+
+    const { data: updated, error: updErr } = await supabase
+      .from("conference_participants")
+      .update({
+        full_name: nextFullName,
+        email: nextEmail,
+        paper_title: nextPaperTitle,
+        institution: institution !== undefined ? (institution ? String(institution).trim() : null) : existing.institution,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", existing.id)
+      .select()
+      .single();
+
+    if (updErr) throw updErr;
+
+    res.json({
+      success: true,
+      message: "Your existing conference registration has been updated.",
+      participant: mapDbRow(updated),
+    });
+  } catch (err: any) {
+    logger.error({ err }, "Error updating conference participant by edit token");
+    res.status(500).json({ error: err.message || "Failed to update registration" });
+  }
+});
+
+// ── POST /conference/participants/resend-edit-link — Email Private Edit Link ──
+router.post("/conference/participants/resend-edit-link", publicFormRateLimiter, async (req, res): Promise<void> => {
+  try {
+    const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+    if (!email || !email.includes("@")) {
+      res.status(400).json({ error: "Please enter a valid email address." });
+      return;
+    }
+
+    const { data: rows } = await supabase
+      .from("conference_participants")
+      .select("*")
+      .ilike("email", email)
+      .eq("status", "active")
+      .limit(1);
+
+    const existing = rows?.[0];
+    if (existing) {
+      let editToken = existing.edit_token;
+      if (!editToken) {
+        editToken = randomUUID();
+        await supabase
+          .from("conference_participants")
+          .update({ edit_token: editToken })
+          .eq("id", existing.id);
+      }
+      const editUrl = `${getAppBaseUrl()}/conference/register?edit=${editToken}`;
+      await sendSubmissionEditLinkEmail({
+        fullName: existing.full_name,
+        email: existing.email,
+        portalTitle: "20th SPSP Conference Registration",
+        editUrl,
+        referenceLabel: existing.verification_code,
+      }).catch((err) => logger.error({ err }, "Failed to email conference edit link"));
+    }
+
+    res.json({
+      success: true,
+      message:
+        "If an active conference registration exists for that email address, your private edit link has been sent to your inbox.",
+    });
+  } catch (err: any) {
+    logger.error({ err }, "Error resending conference edit link");
+    res.status(500).json({ error: err.message || "Failed to process edit link request" });
   }
 });
 

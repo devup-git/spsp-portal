@@ -1,4 +1,4 @@
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect } from "react";
 import { Link } from "wouter";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -9,6 +9,9 @@ import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/hooks/use-toast";
 import { SlidingTopBanner } from "@/components/SlidingTopBanner";
 import { PublicHeader } from "@/components/PublicHeader";
+import { useAuth } from "@/components/SupabaseAuthProvider";
+import { EditModeBanner, DuplicateConflictBanner } from "@/components/DuplicateSubmissionNotice";
+import { getInitialEditToken, persistEditToken, syncEditTokenToUrl } from "@/lib/editTokenStorage";
 import {
   Upload,
   X,
@@ -29,7 +32,11 @@ import {
   AlertCircle,
   Home as HomeIcon,
   Calendar,
+  Edit3,
+  Loader2,
 } from "lucide-react";
+
+const JOIN_EDIT_TOKEN_KEY = "spsp_join_edit_token";
 
 type ApplicationCategory = "Student Member" | "Associate Member" | "Full Member";
 
@@ -61,6 +68,7 @@ const CATEGORY_TIERS: Array<{
 
 export default function MembershipApply() {
   const { toast } = useToast();
+  const { isAdmin } = useAuth();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const basePath = import.meta.env.BASE_URL.replace(/\/$/, "");
 
@@ -83,6 +91,16 @@ export default function MembershipApply() {
     mime: string;
     sizeKb: number;
   } | null>(null);
+  const [existingEvidencePath, setExistingEvidencePath] = useState<string | null>(null);
+  const [editToken, setEditToken] = useState<string | null>(null);
+  const [loadingExisting, setLoadingExisting] = useState(false);
+  const [loadedApplication, setLoadedApplication] = useState<any | null>(null);
+  const [duplicateConflict, setDuplicateConflict] = useState<{
+    message: string;
+    canResendEditLink?: boolean;
+  } | null>(null);
+  const [resendingLink, setResendingLink] = useState(false);
+  const [resendSent, setResendSent] = useState(false);
   const [copiedAcct, setCopiedAcct] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submittedResult, setSubmittedResult] = useState<{
@@ -90,7 +108,44 @@ export default function MembershipApply() {
     emailSent: boolean;
     message: string;
     amountPaid: number;
+    isEdit?: boolean;
   } | null>(null);
+
+  const isEditMode = Boolean(editToken);
+
+  useEffect(() => {
+    const token = getInitialEditToken(JOIN_EDIT_TOKEN_KEY);
+    if (!token) return;
+    setLoadingExisting(true);
+    (async () => {
+      try {
+        const res = await fetch(`/api/membership-applications/by-token/${encodeURIComponent(token)}`);
+        if (!res.ok) return;
+        const data = await res.json();
+        const app = data.application;
+        if (!app) return;
+        setEditToken(token);
+        setLoadedApplication(app);
+        setExistingEvidencePath(app.paymentEvidencePath || null);
+        setFormData({
+          fullName: app.fullName || "",
+          email: app.email || "",
+          phone: app.phone || "",
+          membershipCategory: (app.membershipCategory as ApplicationCategory) || "Associate Member",
+          organization: app.organization || "",
+          qualificationSummary: app.qualificationSummary || "",
+          city: app.city || "",
+          state: app.state || "",
+          paymentReference: app.paymentReference || "",
+          paymentDate: app.paymentDate || "",
+        });
+      } catch {
+        // Ignore unavailable stored token
+      } finally {
+        setLoadingExisting(false);
+      }
+    })();
+  }, []);
 
   const activeTier =
     CATEGORY_TIERS.find((t) => t.value === formData.membershipCategory) || CATEGORY_TIERS[1];
@@ -145,6 +200,29 @@ export default function MembershipApply() {
     if (fileInputRef.current) fileInputRef.current.value = "";
   };
 
+  const handleResendEditLink = async () => {
+    if (!formData.email.trim()) return;
+    setResendingLink(true);
+    try {
+      const res = await fetch("/api/membership-applications/resend-edit-link", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: formData.email.trim().toLowerCase() }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setResendSent(true);
+        toast({ title: "Edit Link Sent", description: data.message });
+      } else {
+        toast({ title: data.error || "Failed to send edit link", variant: "destructive" });
+      }
+    } catch {
+      toast({ title: "Network error sending edit link", variant: "destructive" });
+    } finally {
+      setResendingLink(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
@@ -157,7 +235,7 @@ export default function MembershipApply() {
       return;
     }
 
-    if (!evidenceDataUrl) {
+    if (!isEditMode && !evidenceDataUrl) {
       toast({
         title: "Payment Evidence Required",
         description: "Please upload your payment receipt or bank transfer slip before submitting.",
@@ -167,34 +245,75 @@ export default function MembershipApply() {
     }
 
     setIsSubmitting(true);
+    setDuplicateConflict(null);
     try {
-      const res = await fetch("/api/membership-applications", {
-        method: "POST",
+      const endpoint = isEditMode
+        ? `/api/membership-applications/by-token/${encodeURIComponent(editToken!)}`
+        : "/api/membership-applications";
+
+      const res = await fetch(endpoint, {
+        method: isEditMode ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ...formData,
-          fullName: formData.fullName.trim(),
-          email: formData.email.trim().toLowerCase(),
-          phone: formData.phone.trim(),
-          organization: formData.organization.trim() || null,
-          qualificationSummary: formData.qualificationSummary.trim() || null,
-          city: formData.city.trim() || null,
-          state: formData.state.trim() || null,
-          paymentReference: formData.paymentReference.trim() || null,
-          paymentDate: formData.paymentDate.trim() || null,
-          amountPaid: activeTier.fee,
-          paymentEvidenceDataUrl: evidenceDataUrl,
-        }),
+        body: JSON.stringify(
+          isEditMode
+            ? {
+                fullName: formData.fullName.trim(),
+                phone: formData.phone.trim(),
+                membershipCategory: formData.membershipCategory,
+                organization: formData.organization.trim() || null,
+                qualificationSummary: formData.qualificationSummary.trim() || null,
+                city: formData.city.trim() || null,
+                state: formData.state.trim() || null,
+                paymentReference: formData.paymentReference.trim() || null,
+                paymentDate: formData.paymentDate.trim() || null,
+                amountPaid: activeTier.fee,
+                ...(evidenceDataUrl ? { paymentEvidenceDataUrl: evidenceDataUrl } : {}),
+              }
+            : {
+                ...formData,
+                fullName: formData.fullName.trim(),
+                email: formData.email.trim().toLowerCase(),
+                phone: formData.phone.trim(),
+                organization: formData.organization.trim() || null,
+                qualificationSummary: formData.qualificationSummary.trim() || null,
+                city: formData.city.trim() || null,
+                state: formData.state.trim() || null,
+                paymentReference: formData.paymentReference.trim() || null,
+                paymentDate: formData.paymentDate.trim() || null,
+                amountPaid: activeTier.fee,
+                paymentEvidenceDataUrl: evidenceDataUrl,
+              },
+        ),
       });
 
       const data = await res.json();
       if (!res.ok) {
+        if (res.status === 409) {
+          setDuplicateConflict({
+            message:
+              data.error ||
+              "An application for this email address already exists. Duplicate submissions are not allowed.",
+            canResendEditLink: Boolean(data.canResendEditLink),
+          });
+          setResendSent(false);
+        }
         toast({
-          title: "Submission Failed",
+          title: res.status === 409 ? "Already Registered (Edit Only)" : "Submission Failed",
           description: data.error || "Unable to submit membership application.",
           variant: "destructive",
         });
         return;
+      }
+
+      const returnedToken = data.editToken || data.application?.editToken || editToken;
+      if (returnedToken) {
+        persistEditToken(JOIN_EDIT_TOKEN_KEY, returnedToken);
+        syncEditTokenToUrl(returnedToken);
+        setEditToken(returnedToken);
+      }
+      if (data.application) {
+        setLoadedApplication(data.application);
+        setExistingEvidencePath(data.application.paymentEvidencePath || existingEvidencePath);
       }
 
       setSubmittedResult({
@@ -202,10 +321,13 @@ export default function MembershipApply() {
         emailSent: Boolean(data.emailSent),
         message: data.message,
         amountPaid: data.application?.amountPaid ?? activeTier.fee,
+        isEdit: isEditMode,
       });
       toast({
-        title: "Application Submitted!",
-        description: data.emailSent
+        title: isEditMode ? "Application Updated!" : "Application Submitted!",
+        description: isEditMode
+          ? "Your existing membership application changes have been saved."
+          : data.emailSent
           ? `Confirmation email sent to ${formData.email.trim().toLowerCase()}`
           : "Your application has been received by the Secretariat.",
       });
@@ -226,9 +348,10 @@ export default function MembershipApply() {
 
       <PublicHeader
         variant="navy"
+        mode="standalone"
         subtitle="Prospective Membership Portal"
-        backHref="/"
-        backLabel="Back to Home"
+        backHref={isAdmin ? "/" : undefined}
+        backLabel={isAdmin ? "Back to Home" : undefined}
         maxWidthClass="max-w-4xl"
       />
 
@@ -298,15 +421,28 @@ export default function MembershipApply() {
             </div>
 
             <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-3">
-              <Button
-                asChild
-                className="w-full sm:w-auto h-11 px-7 bg-[#071e50] hover:bg-[#0b2b6f] text-white font-bold rounded-xl shadow-md"
-              >
-                <Link href="/" className="flex items-center justify-center gap-2">
-                  <HomeIcon className="h-4 w-4" />
-                  Return to Public Site
-                </Link>
-              </Button>
+              {editToken && (
+                <Button
+                  type="button"
+                  onClick={() => setSubmittedResult(null)}
+                  variant="outline"
+                  className="w-full sm:w-auto h-11 px-6 border-[#071e50] text-[#071e50] hover:bg-blue-50 font-bold rounded-xl"
+                >
+                  <Edit3 className="h-4 w-4 mr-2" />
+                  Edit Submitted Application
+                </Button>
+              )}
+              {isAdmin && (
+                <Button
+                  asChild
+                  className="w-full sm:w-auto h-11 px-7 bg-[#071e50] hover:bg-[#0b2b6f] text-white font-bold rounded-xl shadow-md"
+                >
+                  <Link href="/" className="flex items-center justify-center gap-2">
+                    <HomeIcon className="h-4 w-4" />
+                    Return to Public Site
+                  </Link>
+                </Button>
+              )}
             </div>
           </div>
         ) : (
@@ -428,11 +564,54 @@ export default function MembershipApply() {
             {/* Main Registration Form */}
             <form onSubmit={handleSubmit} className="bg-white rounded-2xl shadow-xl border border-slate-200 p-4 sm:p-8 space-y-6">
               <div className="border-b border-slate-100 pb-3">
-                <h2 className="text-lg font-bold text-foreground">Applicant Details &amp; Payment Evidence</h2>
+                <h2 className="text-lg font-bold text-foreground">
+                  {isEditMode ? "Edit Applicant Details & Payment Evidence" : "Applicant Details & Payment Evidence"}
+                </h2>
                 <p className="text-xs text-muted-foreground mt-0.5">
                   All fields marked with * are required.
                 </p>
               </div>
+
+              {loadingExisting && (
+                <div className="flex items-center gap-2 text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+                  <Loader2 className="h-4 w-4 animate-spin text-[#071e50]" />
+                  Loading your existing submission...
+                </div>
+              )}
+
+              {isEditMode && <EditModeBanner />}
+
+              {isEditMode && loadedApplication?.dateConfirmationToken && (
+                <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs sm:text-sm">
+                  <div>
+                    <div className="font-bold text-emerald-900">
+                      {loadedApplication.confirmedDate
+                        ? `Approved & Date Confirmed: ${loadedApplication.confirmedDate}`
+                        : "Application Approved — Select Your Training / Induction Date"}
+                    </div>
+                    <p className="text-emerald-800">
+                      Use your dedicated date confirmation step to pick or update your approved cohort date.
+                    </p>
+                  </div>
+                  <Button asChild size="sm" className="bg-emerald-700 hover:bg-emerald-800 text-white font-semibold shrink-0">
+                    <Link href={`/join/confirm/${loadedApplication.dateConfirmationToken}`}>
+                      <Calendar className="h-4 w-4 mr-1.5" />
+                      {loadedApplication.confirmedDate ? "Change Date" : "Confirm Date"}
+                    </Link>
+                  </Button>
+                </div>
+              )}
+
+              {duplicateConflict && (
+                <DuplicateConflictBanner
+                  message={duplicateConflict.message}
+                  email={formData.email}
+                  canResendEditLink={duplicateConflict.canResendEditLink}
+                  onResendEditLink={handleResendEditLink}
+                  resending={resendingLink}
+                  resendSent={resendSent}
+                />
+              )}
 
               <div className="grid sm:grid-cols-2 gap-4">
                 <div className="space-y-1.5 sm:col-span-2">
@@ -465,10 +644,13 @@ export default function MembershipApply() {
                     value={formData.email}
                     onChange={(e) => setFormData({ ...formData, email: e.target.value })}
                     required
-                    className="h-11"
+                    disabled={isEditMode}
+                    className="h-11 disabled:bg-slate-100 disabled:text-slate-700"
                   />
                   <p className="text-[11px] text-muted-foreground">
-                    Used for your confirmation email, training schedule, and induction updates.
+                    {isEditMode
+                      ? "Registered email is locked in Edit Mode to preserve your single application."
+                      : "Used for your confirmation email, approval date selection, and induction updates."}
                   </p>
                 </div>
 
@@ -666,10 +848,19 @@ export default function MembershipApply() {
                   </div>
                 )}
 
-                {!evidenceMeta && (
+                {!evidenceMeta && !existingEvidencePath && (
                   <div className="flex items-center gap-2 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
                     <AlertCircle className="h-4 w-4 shrink-0 text-amber-600" />
                     <span>Upload your evidence of payment above to enable submission.</span>
+                  </div>
+                )}
+
+                {!evidenceMeta && existingEvidencePath && (
+                  <div className="flex items-center gap-2 text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
+                    <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                    <span>
+                      Your previously uploaded payment evidence is already on file. Upload a new file above only if you wish to replace it.
+                    </span>
                   </div>
                 )}
               </div>
@@ -677,11 +868,17 @@ export default function MembershipApply() {
               <div className="pt-2">
                 <Button
                   type="submit"
-                  disabled={isSubmitting || !evidenceDataUrl}
+                  disabled={isSubmitting || (!isEditMode && !evidenceDataUrl) || loadedApplication?.status === "inducted"}
                   className="w-full h-12 text-base font-bold bg-[#071e50] hover:bg-[#0b2b6f] text-white shadow-md rounded-xl transition-all cursor-pointer disabled:opacity-50"
                 >
                   {isSubmitting ? (
-                    "Submitting Application & Sending Confirmation..."
+                    isEditMode
+                      ? "Saving Application Updates..."
+                      : "Submitting Application & Sending Confirmation..."
+                  ) : isEditMode ? (
+                    <span className="flex items-center justify-center gap-2">
+                      Save Changes to Application <ArrowRight className="h-4 w-4" />
+                    </span>
                   ) : (
                     <span className="flex items-center justify-center gap-2">
                       Submit Membership Application <ArrowRight className="h-4 w-4" />
